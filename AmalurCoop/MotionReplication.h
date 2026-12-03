@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include "NetworkProtocol.h"
 
 namespace MotionReplication
 {
@@ -53,6 +54,13 @@ namespace MotionReplication
     // Clears cached controllers and queued motion while the game is unloading or
     // changing worlds. No engine calls are made from this reset.
     void ResetForWorldTransition();
+
+    bool HasWorldController(uintptr_t object);
+    bool CaptureWorldActor(uintptr_t object, AmalurNet::WorldMotionState& state);
+    bool ApplyWorldActor(uintptr_t object, std::uint32_t handle, std::uint32_t space,
+        const AmalurNet::WorldMotionState& state, std::uint64_t receivedAt);
+    void ClearWorldActors();
+    void ReleaseWorldActor(std::uint32_t handle);
 
     Stats GetStats();
 }

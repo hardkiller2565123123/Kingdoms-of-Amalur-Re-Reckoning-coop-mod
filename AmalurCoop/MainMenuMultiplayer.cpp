@@ -5,6 +5,8 @@
 #include "Config.h"
 #include "Logger.h"
 #include "MinHook.h"
+#include "PositionTracker.h"
+#include "RemotePlayerManager.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -14,6 +16,10 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <mutex>
+#include <sstream>
+#include <locale>
+#include <cmath>
 
 namespace
 {
@@ -28,6 +34,9 @@ namespace
     std::atomic<bool> g_ready{ false };
     enum class Command { None, Host, Join };
     std::atomic<Command> g_command{ Command::None };
+    std::mutex g_labelsMutex;
+    std::string g_labels;
+    ULONGLONG g_labelsAt = 0;
 
     void Append32(std::vector<std::uint8_t>& out, std::uint32_t value)
     {
@@ -50,21 +59,24 @@ namespace
 
     bool PatchMainMenu(const char* buffer, unsigned size, std::vector<std::uint8_t>& out)
     {
-        // Exact fingerprints of base and patched main_menu assets. The current
+        // Exact fingerprints of main_menu and player_hud_bars assets. The current
         // installed game overrides initial_0.pak's version (67 vs 66 functions).
         // Fixed offsets are used only after the entire original chunk matches.
-        // No assets are replaced on disk and other Lua chunks are untouched.
-        if ((size != 56302 && size != 56770) || !buffer) return false;
+        // No assets are replaced on disk; only these verified chunks are changed.
+        if ((size != 56302 && size != 56770 && size != 20671 && size != 20679) || !buffer) return false;
         std::uint32_t hash = 2166136261u;
         for (unsigned i = 0; i < size; ++i) hash = (hash ^ static_cast<unsigned char>(buffer[i])) * 16777619u;
         const bool baseMenu = size == 56302 && hash == 0x1898DF81u;
         const bool updatedMenu = size == 56770 && hash == 0x83744CB7u;
-        if (!baseMenu && !updatedMenu) return false;
-        const unsigned instructions = baseMenu ? 713 : 719;
-        const unsigned constants = baseMenu ? 304 : 307;
-        const unsigned returnOffset = baseMenu ? 3119 : 3143;
+        const bool hud = (size == 20671 && hash == 0x8B74CBB3u) ||
+            (size == 20679 && hash == 0x40D16750u);
+        if (!baseMenu && !updatedMenu && !hud) return false;
+        const char* source = hud ? kMultiplayerHudScript : kMultiplayerMenuScript;
+        const unsigned instructions = hud ? 108 : (baseMenu ? 713 : 719);
+        const unsigned constants = hud ? 60 : (baseMenu ? 304 : 307);
+        const unsigned returnOffset = hud ? 699 : (baseMenu ? 3119 : 3143);
         const unsigned constantsStart = returnOffset + 8;
-        const unsigned childrenStart = baseMenu ? 8013 : 8125;
+        const unsigned childrenStart = hud ? 1777 : (baseMenu ? 8013 : 8125);
         out.reserve(size + sizeof(kMultiplayerMenuScript) + 128);
         out.insert(out.end(), buffer, buffer + 267);
         Append32(out, instructions + 7); // replace final RET with 8 instructions
@@ -82,7 +94,7 @@ namespace
         Append32(out, constants + 7);
         out.insert(out.end(), buffer + constantsStart, buffer + childrenStart);
         AppendString(out, "loadstring"); out.push_back(0); out.push_back(0);
-        AppendString(out, kMultiplayerMenuScript);
+        AppendString(out, source);
         AppendString(out, "pcall"); out.push_back(0); out.push_back(0);
         out.insert(out.end(), buffer + childrenStart, buffer + size);
         return true;
@@ -108,8 +120,10 @@ namespace
 
     int __cdecl HookLoad(void* state, const void* settings, const char* bytes, unsigned size, const char* name)
     {
-        if (bytes && size == sizeof(kMultiplayerMenuScript) - 1 &&
-            !std::memcmp(bytes, kMultiplayerMenuScript, size))
+        if (bytes && ((size == sizeof(kMultiplayerMenuScript) - 1 &&
+            !std::memcmp(bytes, kMultiplayerMenuScript, size)) ||
+            (size == sizeof(kMultiplayerHudScript) - 1 &&
+            !std::memcmp(bytes, kMultiplayerHudScript, size))))
         {
             const int result = LoadOwnSource(state, settings, bytes, size, name);
             Logger::WriteFormat(result ? Logger::Level::Error : Logger::Level::Info,
@@ -118,7 +132,7 @@ namespace
         }
         std::vector<std::uint8_t> patched;
         if (!PatchMainMenu(bytes, size, patched)) return g_load(state, settings, bytes, size, name);
-        Logger::WriteFormat(Logger::Level::Info, "Native Multiplayer: verified main_menu chunk patched (%u bytes); waiting for script initialization", size);
+        Logger::WriteFormat(Logger::Level::Info, "Native Multiplayer: verified menu/HUD chunk patched (%u bytes); waiting for script initialization", size);
         const int result = g_load(state, settings, reinterpret_cast<const char*>(patched.data()), static_cast<unsigned>(patched.size()), name);
         if (result) Logger::WriteFormat(Logger::Level::Error, "Native Multiplayer: patched chunk load failed, result=%d", result);
         return result;
@@ -155,6 +169,21 @@ namespace
     {
         char command[512]{};
         if (!ReadCommand(state, command)) return g_print(state);
+        if (std::strncmp(command, "__AmalurCoop:name:", 18) == 0)
+        {
+            NetworkManager::SetLocalCharacterName(command + 18);
+            return 0;
+        }
+        if (std::strcmp(command, "__AmalurCoop:labels") == 0)
+        {
+            std::string labels;
+            {
+                std::unique_lock<std::mutex> lock(g_labelsMutex, std::try_to_lock);
+                if (!lock.owns_lock()) labels = "!";
+                else if (GetTickCount64() - g_labelsAt < 500) labels = g_labels;
+            }
+            return ReturnString(state, labels);
+        }
         if (std::strncmp(command, "__AmalurCoop:error:", 19) == 0)
         {
             Logger::WriteFormat(Logger::Level::Error, "Native Multiplayer script error: %s", command + 19);
@@ -190,6 +219,35 @@ namespace
 
 namespace MainMenuMultiplayer
 {
+    void CapturePlayerLabels()
+    {
+        std::ostringstream output;
+        output.imbue(std::locale::classic());
+        const auto space = EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle());
+        const auto now = GetTickCount64();
+        if (space && NetworkManager::GetMode() != NetworkManager::Mode::Offline)
+        {
+            constexpr char hex[] = "0123456789abcdef";
+            for (const auto& peer : NetworkManager::GetPeers())
+            {
+                if (!peer.Connected || !peer.HasSnapshot || !peer.HasTransform || peer.Snapshot.SpaceKey != space ||
+                    now - peer.LastTransformMs > 1500) continue;
+                const auto transform = RemotePlayerManager::GetProxyTransformComponent(peer.PlayerId);
+                NetworkManager::Vec3 position{};
+                if (!transform || !EngineRuntime::Read(transform + 0x24, position) ||
+                    !std::isfinite(position.X) || !std::isfinite(position.Y) || !std::isfinite(position.Z)) continue;
+                const auto& v = peer.Snapshot.Vitals;
+                output << peer.PlayerId << '|' << position.X << '|' << position.Y << '|' << position.Z + 225.0f
+                    << '|' << v.Health << '|' << v.MaxHealth << '|';
+                const std::string name = v.Name[0] ? std::string(v.Name) : "Player " + std::to_string(peer.PlayerId);
+                for (unsigned char c : name) output << hex[c >> 4] << hex[c & 15];
+                output << '\n';
+            }
+        }
+        std::unique_lock<std::mutex> lock(g_labelsMutex, std::try_to_lock);
+        if (lock.owns_lock()) { g_labels = output.str(); g_labelsAt = now; }
+    }
+
     bool Initialize()
     {
         if (g_ready.load()) return true;

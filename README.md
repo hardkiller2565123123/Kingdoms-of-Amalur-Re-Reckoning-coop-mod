@@ -48,18 +48,20 @@ The following systems are still under development:
 
 ## Building and Playing
 
-1. Open `AmalurCoop.slnx` in Visual Studio 2022.
+1. Open `AmalurCoop/AmalurCoop.sln` in Visual Studio with the MSVC v145 toolset installed.
 2. Select the Win32 platform.
 3. Build the Release configuration.
-4. Copy the generated DLL and required files into the game directory.
+4. Copy `AmalurCoop/build/Release/DINPUT8.dll` beside the game executable.
 5. Launch the game and select Multiplayer from the main menu.
 6. Choose Host or Join, then select your save.
 
 Both players must use the same mod version. The old F1 ImGui interface has been removed.
 
+For testing, choose saves in the same area; multiplayer world transitions are not complete.
+
 ## Requirements
 
-- Visual Studio 2022
+- Visual Studio with Desktop development with C++, MSVC v145, and a Windows SDK
 - A legitimate copy of Kingdoms of Amalur: Re-Reckoning
 
 This repository does not include any game assets or copyrighted files.

@@ -8,7 +8,7 @@ The project currently supports:
 
 - native main-menu Multiplayer -> Host / Join controls;
 - direct UDP sessions between game instances;
-- protocol-v8 player roster and snapshot replication so the host and joining players are announced immediately;
+- protocol-v14 player roster and snapshot replication so the host and joining players are announced immediately;
 - live player position and rotation replication;
 - revisioned peer rendering-tree and material snapshots with chunk recovery;
 - player-style remote proxy creation through the verified `FC6170 -> F86E20` path;
@@ -55,7 +55,7 @@ Multiplayer controls use the native game menu. ImGui, the F1 overlay, its input 
 3. In the second, select **Multiplayer -> Join**. This uses the configured address/port; `auto` enables LAN discovery. For an explicit two-instance address, configure `127.0.0.1` using the INI settings.
 4. Host and Join open the native Load Game picker. Choose the character save to load. Multiplayer appears immediately above Options. Startup never connects automatically, including with a legacy AutoConnect=1 INI.
 5. Once the joining character is stable and a fresh host position arrives, it moves beside the host once per explicit Join. This is a position move inside the loaded world, not cross-area/interior loading; choose saves in the same area.
-6. Protocol v8 announces the host and peer roster. The host runs inside DINPUT8.dll; no separate server executable is needed.
+6. Protocol v14 announces the host and peer roster. The host runs inside DINPUT8.dll; no separate server executable is needed.
 
 This source candidate has not been built, deployed, or tested in live gameplay. See [research/NATIVE_MENU_PERFORMANCE.md](research/NATIVE_MENU_PERFORMANCE.md) for the source-only checks and diagnostic logs.
 
@@ -67,10 +67,10 @@ For separate computers, join the host's LAN/VPN address. For internet testing, m
 - Sender runtime handles are diagnostic metadata only. Peer appearance uses stable asset keys and receiver-owned native objects.
 - Mesh trees, texture keys and packed customization colors are transferred. Equipment gameplay effects and full animation state are not synchronized.
 - If the game does not expose a spare non-local `Player` context, AmalurCoop does not fabricate one; it still applies the verified actor-runtime `F7A270` stage.
-- Motion capture/replay uses the shared native clip queue `D1D5D0`, stable rig/catalog/clip keys, selected variants, blend weights, and up to eight tracks. Retries retain animation serials to avoid restarting a playing clip. Both instances must use protocol v8. Live animation behavior remains unverified.
+- Motion capture follows committed playback at `D405C0`; replay uses `D1D5D0` and the native `D42A50` start path, stable rig/catalog/clip keys, selected variants, blend weights, and up to eight tracks. Retries retain animation serials to avoid restarting a playing clip. Both instances must use protocol v14. Live animation behavior remains unverified.
 - Both players should remain in the same loaded area.
 - The code contains version-specific reverse-engineered addresses for the tested executable.
-- Spawned research actors are still game-managed; stopping proxy control does not yet destroy them safely.
+- Departing/loading peers now queue native proxy destruction; live leave/rejoin behavior still requires testing. See [world lifecycle notes](research/WORLD_LIFECYCLE_SYNC.md).
 - Back up save data before testing.
 
 ## Scope
@@ -82,3 +82,9 @@ It does not include game assets, executable files, copyrighted game data, authen
 ## License
 
 AmalurCoop source code is released under the MIT License. Third-party projects retain their own licenses. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+
+Latest source changes: live animation blend/speed updates, bounded onset retries, and read-only host world-actor observations. NPC/enemy gameplay synchronization is not implemented yet. See research/WORLD_OBSERVATIONS.md.
+
+Protocol 13 adds persistent-resource identity round-trip checks, current/max-health observations, independent animation-track packet ordering, and loaded-peer checks before replay. World observations remain read-only; native identity/health fixtures pass, but no build or live gameplay test was performed.
+
+Protocol 14 adds host-driven position/facing for up to 128 nearby persistent actors already loaded in both games, with smooth corrections and identity/space checks. AI, actor animation, spawning, health application and scripted interactions remain separate unfinished systems. Native movement emulation passes; no build or live test was performed.

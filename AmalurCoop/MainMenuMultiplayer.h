@@ -8,4 +8,5 @@ namespace MainMenuMultiplayer
     bool IsReady();
     // Worker thread only: buttons queue socket/DNS work here.
     void PumpNetworkCommands();
+    void CapturePlayerLabels(); // frame thread; script bridge reads a bounded copy
 }

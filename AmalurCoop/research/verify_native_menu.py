@@ -7,7 +7,7 @@ r=Path(__file__).resolve().parents[1]
 source=(r/'MainMenuScript.h').read_text().split('R"AmalurLua(',1)[1].split(')AmalurLua"',1)[0]
 lua=LuaRuntime(unpack_returned_tuples=True)
 lua.execute('''
-commands = {}; updates = 0; changed = {}; current_status = "Offline"; save_opens = 0
+commands = {}; updates = 0; changed = {}; current_status = "Offline"; save_opens = 0; closes = 0
 function print(value)
   commands[#commands+1] = value
   if value == "__AmalurCoop:host" then return "Starting host..." end
@@ -21,13 +21,15 @@ main_menu = {
   change_button_title=function(self,id,text) changed[id]=text end,
   find_node=function(self,id) assert(id==735424); return {id_string=id} end,
   m_lookup_table={[735424]={index=2}},
-  launch_into=function(self,id) assert(id==657596); self.at_root=true end,
+  is_root=function(self) return self.at_root == true end,
+  go_up_a_level=function(self) closes=closes+1; self.at_root=true end,
   set_highlight=function(self,index) assert(self.at_root and index==2); self.load_selected=true end,
   go_down_a_level=function(self) assert(self.load_selected); save_opens=save_opens+1; self.load_selected=false end
  }
 }
 ''')
-lua.globals().fixture_source = source
+menu_source = source.split('-- Reuse the native target-window art', 1)[0]
+lua.globals().fixture_source = menu_source
 lua.execute('setmetatable(main_menu, {__index=_G}); setfenv(assert(loadstring(fixture_source)), main_menu)(); assert(_G.amalur_coop_menu and rawget(main_menu, "amalur_coop_menu") == nil)')
 lua.execute('''
 assert(commands[1] == "__AmalurCoop:ready")
@@ -39,21 +41,25 @@ assert(root.children[3].module == "options_win" and root.children[4].title == "E
 local mp = _G[root.children[2].module].get_button_tree_info()
 assert(mp.title == "Multiplayer" and mp.children[1].title == "Host" and mp.children[2].title == "Join")
 mp.children[1].override(mp.children[1]); assert(commands[2] == "__AmalurCoop:host" and changed[0x414304] == "Starting host...")
+mp.children[1].override(mp.children[1]); assert(#commands == 2)
+assert(save_opens == 0); main_menu.on_update_event(); main_menu.m_button_tree.at_root=false
 mp.children[2].override(mp.children[2]); assert(commands[3] == "__AmalurCoop:join" and changed[0x414304] == "Connecting...")
-assert(save_opens == 2)
+main_menu.on_update_event(); assert(save_opens == 2 and closes == 2)
 current_status = "Connected to host"
 for i=1,60 do main_menu.on_update_event() end
-assert(updates == 60 and changed[0x414304] == current_status)
+assert(updates == 62 and changed[0x414304] == current_status)
 assert(#main_menu.get_button_tree_info().children == 4)
 ''')
-lua.globals().fixture_source = source
+lua.globals().fixture_source = menu_source
 lua.execute('setmetatable(main_menu, {__index=_G}); setfenv(assert(loadstring(fixture_source)), main_menu)(); assert(_G.amalur_coop_menu and rawget(main_menu, "amalur_coop_menu") == nil)');lua.execute('assert(#commands == 4 and #main_menu.get_button_tree_info().children == 4 and save_opens == 2)')
 print('PASS Lua 5.1 menu: preserves original entries, native submenu/Host/Join callbacks, live status, original update handler and reload idempotency')
 b=Path(sys.argv[1]).read_bytes();b=b[b.index(b'\x1bLua'):]
 h=2166136261
 for x in b:h=((h^x)*16777619)&0xffffffff
-profiles = {(56302,0x1898df81):(713,304,8013,66), (56770,0x83744cb7):(719,307,8125,67)}
+profiles = {(56302,0x1898df81):(713,304,8013,66), (56770,0x83744cb7):(719,307,8125,67), (20679,0x40d16750):(108,60,1777,15), (20671,0x8b74cbb3):(108,60,1777,15)}
 nc,nk,kend,nchildren = profiles[(len(b),h)]
+if len(b) in (20671,20679):
+ source=(r/'MainMenuScript.h').read_text().split('R"AmalurHud(',1)[1].split(')AmalurHud"',1)[0]
 ret = 271 + (nc-1)*4
 kstart = ret+8
 be=lambda v:struct.pack('>I',v)

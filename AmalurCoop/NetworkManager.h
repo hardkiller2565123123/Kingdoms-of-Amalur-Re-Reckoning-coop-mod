@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NetworkProtocol.h"
+#include "QuestJournalProtocol.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -8,6 +9,9 @@
 
 namespace NetworkManager
 {
+    bool ExchangeWorldClock(std::uint32_t space, std::uint32_t& ticks);
+    void PublishQuestJournal(const AmalurNet::QuestJournal& journal);
+    bool GetHostQuestJournal(AmalurNet::QuestJournal& journal);
     enum class Mode
     {
         Offline,
@@ -28,6 +32,8 @@ namespace NetworkManager
         std::uint32_t PlayerSetupValue = 0;
         std::uint32_t Flags = 0;
         std::uint32_t Revision = 0;
+        std::uint32_t SpaceKey = 0;
+        AmalurNet::PlayerVitals Vitals{};
     };
 
     enum PlayerSnapshotFlags : std::uint32_t
@@ -36,6 +42,7 @@ namespace NetworkManager
         SnapshotHasActorStateComponent = 1u << 1,
         SnapshotHasComponent15 = 1u << 2
     };
+    void SetLocalCharacterName(const std::string& name);
 
     struct PeerInfo
     {
@@ -69,6 +76,7 @@ namespace NetworkManager
     struct MotionEventPacket
     {
         std::uint32_t ActorNetId = 0;
+        std::uint32_t SpaceKey = 0;
         std::uint32_t MotionHash = 0;
         std::int32_t RequestedVariant = 0;
         std::int32_t ParameterA = 0;
@@ -79,6 +87,25 @@ namespace NetworkManager
         AmalurNet::AnimationRequest Animation{};
         std::uint64_t ReceivedAtMs = 0; // receiver clock only; never serialized
     };
+
+    // Read-only host observations keyed by the persistent resource manager.
+    // Local handles never cross the wire.
+    struct WorldActorObservation
+    {
+        std::uint32_t SpaceKey = 0;
+        std::uint32_t EntityKey = 0;
+        Vec3 Position{};
+        std::uint32_t Sequence = 0;
+        std::uint64_t ReceivedAtMs = 0;
+        std::uint32_t Health = 0;
+        std::uint32_t MaxHealth = 0; // zero means health unavailable
+        float Rotation[4]{0, 0, 0, 1};
+        bool HasRotation = false;
+        AmalurNet::WorldMotionState Motion{};
+    };
+    void PublishWorldActors(const std::vector<WorldActorObservation>& actors);
+    std::vector<WorldActorObservation> GetHostWorldActors();
+    bool GetHostWorldActors(std::vector<WorldActorObservation>& actors);
 
     struct Stats
     {

@@ -121,6 +121,8 @@
     <ClCompile Include="PositionTracker.cpp" />
     <ClCompile Include="RemotePlayerManager.cpp" />
     <ClCompile Include="RuntimeInspector.cpp" />
+    <ClCompile Include="WorldActorSync.cpp" />
+    <ClCompile Include="QuestSync.cpp" />
     <ClCompile Include="ResearchLab.cpp" />
     <ClCompile Include="DInputProxy.cpp" />
     <ClCompile Include="third_party\minhook\src\buffer.c" />
@@ -164,6 +166,9 @@
     <ClInclude Include="PositionTracker.h" />
     <ClInclude Include="RemotePlayerManager.h" />
     <ClInclude Include="RuntimeInspector.h" />
+    <ClInclude Include="WorldActorSync.h" />
+    <ClInclude Include="QuestSync.h" />
+    <ClInclude Include="QuestJournalProtocol.h" />
     <ClInclude Include="ResearchLab.h" />
     <ClInclude Include="DInputProxy.h" />
   </ItemGroup>

@@ -30,11 +30,10 @@
 namespace
 {
     constexpr uintptr_t kIdaImageBase = 0x00400000;
-    constexpr uintptr_t kMotionRequestIda = 0x00D1D5D0;
+    constexpr uintptr_t kMotionRequestIda = 0x00D405C0; // committed queue consumption
     constexpr uintptr_t kActorStateManagerGlobalIda = 0x019FDF54;
     constexpr uintptr_t kActorStateEntriesOffset = 0xC4;
     constexpr uintptr_t kActorStateCountOffset = 0xC8;
-    constexpr uintptr_t kActorStateControllerOffset = 0x44;
     constexpr uintptr_t kActorStateHandleOffset = 0x9C;
     constexpr uintptr_t kControllerQueueOffset = 0x14;
     constexpr uintptr_t kControllerA8Offset = 0xA8;
@@ -72,7 +71,32 @@ namespace
     static_assert(offsetof(NativeRequest, Catalog) == 0x64);
     using MotionRequestFn = void(__thiscall*)(void*, const NativeRequest*, int, int, void*, std::uint32_t*);
     MotionRequestFn oMotionRequest = nullptr;
+    using ConsumeMotionFn = int(__thiscall*)(void*, int, int, unsigned, std::uint32_t*);
+    ConsumeMotionFn oConsumeMotion = nullptr;
     void* g_hookTarget = nullptr;
+    using BehaviorUpdateFn = void(__thiscall*)(void*, std::uint32_t);
+    BehaviorUpdateFn oBehaviorUpdate = nullptr;
+    void* g_behaviorTarget = nullptr;
+    struct WorldPlayback
+    {
+        uintptr_t Object = 0;
+        std::uint32_t Handle = 0, Space = 0;
+        ULONGLONG Received = 0;
+        AmalurNet::WorldMotionState State{};
+    };
+    std::map<uintptr_t, WorldPlayback> g_worldPlayback; // frame thread only
+    std::map<uintptr_t, ULONGLONG> g_worldRetryAfter;
+    std::atomic<DWORD> g_worldThread{0};
+    std::atomic<unsigned> g_worldBehaviorHeld{0}, g_worldQueueCancelled{0};
+    struct AuthorityLease { uintptr_t Object; std::uint32_t Handle, Space; ULONGLONG Received; };
+    std::mutex g_authorityMutex;
+    std::map<uintptr_t, AuthorityLease> g_authority;
+    void DropAuthority(uintptr_t controller)
+    {
+        std::lock_guard<std::mutex> lock(g_authorityMutex);
+        g_authority.erase(controller);
+    }
+    thread_local bool g_discardingWorldQueue = false;
 
     std::atomic<bool> g_hookInstalled{ false };
     std::atomic<std::uint32_t> g_packetSequence{ 0 };
@@ -349,9 +373,7 @@ namespace
         int actorStateIndex = -1;
         const uintptr_t actorStateEntry = ResolveActorStateEntryFromHandle(
             actorStateHandle, &actorStateIndex);
-        const uintptr_t controller = actorStateEntry
-            ? actorStateEntry + kActorStateControllerOffset
-            : 0;
+        const uintptr_t controller = EngineRuntime::ActorStateController(actorStateEntry);
 
         if (!controller || !IsReadableObject(controller))
         {
@@ -402,7 +424,7 @@ namespace
         return cached != 0 && cached == reinterpret_cast<uintptr_t>(controller);
     }
 
-    bool TryQueueOutgoingMotion(const NetworkManager::MotionEventPacket& packet)
+    bool TryQueueOutgoingMotion(const NetworkManager::MotionEventPacket& packet, const std::uint32_t* expectedSequence = nullptr)
     {
         // Never wait inside the game hook. If the render thread owns this tiny
         // queue for a moment, drop this animation event instead of stalling.
@@ -410,11 +432,11 @@ namespace
         if (!lock.owns_lock())
             return false;
 
-        // Graph evaluation can enqueue the same clip every frame. Giving each
-        // copy a new serial makes the receiver clear/restart it continuously.
-        // Preserve the last serial until the actual clip/blend/track changes.
+        // State updates may be identical, but committed playback starts must
+        // retain their own serial even when repeating the same sword swing.
         const auto& previous = g_latestMotion[packet.Animation.Track];
-        if (previous.MotionHash == packet.MotionHash &&
+        if (expectedSequence && previous.PacketSequence != *expectedSequence) return false;
+        if (!packet.Animation.PlaybackStarted && previous.MotionHash == packet.MotionHash &&
             previous.RequestedVariant == packet.RequestedVariant &&
             previous.ParameterA == packet.ParameterA && previous.ParameterB == packet.ParameterB && previous.FlagA == packet.FlagA &&
             std::memcmp(&previous.Animation, &packet.Animation, sizeof(packet.Animation)) == 0)
@@ -495,6 +517,7 @@ namespace
             std::memcpy(&packet.ParameterA, &speed, sizeof(speed));
             packet.PacketSequence = ++g_packetSequence;
             packet.SenderTick = GetTickCount();
+            packet.SpaceKey = EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle());
         }
         std::lock_guard<std::mutex> lock(g_outgoingMutex);
         // Do not overwrite an event captured concurrently after adoption.
@@ -506,37 +529,43 @@ namespace
         g_nextStateResend = 0;
     }
 
-    bool CaptureQueuedRequest(uintptr_t controller, const NativeRequest* request,
-        uintptr_t queue, NetworkManager::MotionEventPacket* packet)
+    bool CaptureStartedMotion(uintptr_t controller, int track, NetworkManager::MotionEventPacket* packet)
     {
         __try
         {
-            const auto owner = *reinterpret_cast<std::uint32_t*>(controller + 0xA8);
             const auto tracks = *reinterpret_cast<uintptr_t*>(controller + 0x60);
             const int count = *reinterpret_cast<int*>(controller + 0x64);
-            if (!owner || request->Owner != owner || request->ActorHandle != *reinterpret_cast<std::uint32_t*>(controller + 0xB4) || !tracks || count <= 0 || count > 64 || queue < tracks + 4) return false;
-            const auto offset = queue - tracks - 4;
-            if (offset % 0x5C || offset / 0x5C >= static_cast<unsigned>(count) || offset / 0x5C >= 8) return false;
-            if (!CaptureRequestValues(reinterpret_cast<void*>(controller), request->ResourceA,
-                request->ResourceB, &request->Blend, &packet->Animation)) return false;
-            packet->MotionHash = request->Hash;
-            packet->FlagA = request->Flag != 0;
-            packet->Animation.StartOffset = request->StartOffset;
-            packet->Animation.CatalogKey = ResourceKey(request->Catalog, 5);
-            if (!packet->Animation.CatalogKey) return false;
-            packet->Animation.Track = static_cast<std::uint8_t>(offset / 0x5C);
-            std::memcpy(&packet->ParameterA, &request->Speed, sizeof(float));
+            if (!tracks || track < 0 || track >= count || track >= 8 || count > 64) return false;
+            const auto queue = tracks + track * 0x5C + 4;
             const int capacity = *reinterpret_cast<int*>(queue + 8);
-            const int write = *reinterpret_cast<int*>(queue + 0x18);
+            const int read = *reinterpret_cast<int*>(queue + 0x14);
             const int queued = *reinterpret_cast<int*>(queue + 0x1C);
             const auto entries = *reinterpret_cast<uintptr_t*>(queue + 4);
-            if (!entries || capacity <= 0 || capacity > 4096 || write < 0 || write >= capacity || queued <= 0) return false;
-            const auto node = *reinterpret_cast<uintptr_t*>(entries + ((write + capacity - 1) % capacity) * 4);
-            if (!node) return false;
-            // This is a rig state index, not a process handle. The evaluator
-            // uses it for loop/transition semantics; forcing every clip to
-            // state zero made locomotion use the wrong playback policy.
-            packet->ParameterB = *reinterpret_cast<const int*>(node + 0x38);
+            if (!entries || capacity <= 0 || capacity > 4096 || read < 0 || read >= capacity || queued <= 0 || queued > capacity) return false;
+            // D405C0 consumes the HEAD, not the most recently enqueued tail.
+            // Snapshot before native consumption frees the node.
+            const auto node = *reinterpret_cast<uintptr_t*>(entries + read * 4);
+            if (!node || !CaptureRequestValues(reinterpret_cast<void*>(controller),
+                *reinterpret_cast<int*>(node + 0x30), *reinterpret_cast<int*>(node + 0x34),
+                reinterpret_cast<const NativeBlend*>(node + 0x44), &packet->Animation)) return false;
+            const int catalogHandle = *reinterpret_cast<int*>(node + 0x2C);
+            packet->Animation.CatalogKey = ResourceKey(catalogHandle, 5);
+            if (!packet->Animation.CatalogKey) return false;
+            using Lookup = uintptr_t(__thiscall*)(void*, int, int);
+            auto* manager = *reinterpret_cast<void**>(RuntimeAddress(0x019F4D44));
+            const auto catalog = reinterpret_cast<Lookup>(RuntimeAddress(0x00A71E80))(manager, catalogHandle, 1);
+            if (!catalog) return false;
+            const int index = *reinterpret_cast<int*>(node + 4);
+            const int namesCount = *reinterpret_cast<int*>(catalog + 4);
+            const auto names = *reinterpret_cast<const std::uint32_t**>(catalog + 8);
+            if (!names || index < 0 || namesCount <= index || namesCount > 65536) return false;
+            packet->MotionHash = names[index];
+            packet->FlagA = *reinterpret_cast<std::uint8_t*>(node + 0x68) & 1;
+            packet->ParameterA = *reinterpret_cast<int*>(node + 0x28);
+            packet->ParameterB = *reinterpret_cast<int*>(node + 0x38);
+            packet->Animation.StartOffset = *reinterpret_cast<unsigned*>(node + 0x40);
+            packet->Animation.Track = static_cast<std::uint8_t>(track);
+            packet->Animation.PlaybackStarted = 1;
             std::memcpy(packet->Animation.Variants, reinterpret_cast<void*>(node + 8), 16);
             std::memcpy(packet->Animation.Weights, reinterpret_cast<void*>(node + 0x18), 16);
             packet->Animation.SelectedVariants = 1;
@@ -550,25 +579,113 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
-    void __fastcall hMotionRequest(void* rig, void*, const NativeRequest* request,
-        int state, int transition, void* queue, std::uint32_t* output)
+    uintptr_t WorldController(uintptr_t object)
     {
-        // Call through exactly once. Capture after selection, while the caller's
-        // descriptor is still alive, so both peers use the same random variants.
+        const auto component = EngineRuntime::GetComponent(object, 7, true);
+        std::uint32_t handle = 0;
+        if (!component || !SafeRead(component + 0x9C, handle) || handle < 2) return 0;
+        const auto entry = ResolveActorStateEntryFromHandle(handle);
+        // Embedded object, not a pointer slot. D3FC20 uses LEA ECX,[ESI+44]
+        // and the player controller paths use the same layout.
+        const auto controller = EngineRuntime::ActorStateController(entry);
+        return controller && IsReadableObject(controller) ? controller : 0;
+    }
+
+    bool WorldControlled(uintptr_t controller)
+    {
+        if (g_applyingRemoteMotion ||
+            NetworkManager::GetMode() != NetworkManager::Mode::Client) return false;
+        AuthorityLease lease{};
+        {
+            std::lock_guard<std::mutex> lock(g_authorityMutex);
+            const auto found = g_authority.find(controller);
+            if (found == g_authority.end()) return false;
+            lease = found->second;
+        }
+        std::uint32_t actorSpace = 0;
+        return GetTickCount64() - lease.Received <= 1500 &&
+            lease.Handle != PositionTracker::GetObjectHandle() &&
+            EngineRuntime::ResolveActorHandle(lease.Handle) == lease.Object &&
+            EngineRuntime::IsActiveObject(lease.Object) && WorldController(lease.Object) == controller &&
+            EngineRuntime::Read(lease.Object + 0xEC, actorSpace) && actorSpace == lease.Space &&
+            EngineRuntime::GetActorDefinitionHandle(PositionTracker::GetRuntimeObject()) == lease.Space;
+    }
+
+    bool HoldBehavior(void* component)
+    {
+        // F248B0 uses this exact scheduler for its own 250 ms sleep path.
+        // Returning without rescheduling would strand AI after lease expiry.
+        __try
+        {
+            using Schedule = void(__thiscall*)(void*, std::uint32_t);
+            reinterpret_cast<Schedule>(RuntimeAddress(0x00F23ED0))(component, 250);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    void __fastcall hBehaviorUpdate(void* component, void*, std::uint32_t context)
+    {
+        std::uint32_t handle = 0;
+        if (SafeRead(reinterpret_cast<uintptr_t>(component) + 0x18, handle))
+        {
+            const auto object = EngineRuntime::ResolveActorHandle(handle);
+            if (object && EngineRuntime::GetComponent(object, 14, true) == reinterpret_cast<uintptr_t>(component) &&
+                WorldControlled(WorldController(object)) && HoldBehavior(component))
+                { ++g_worldBehaviorHeld; return; }
+        }
+        oBehaviorUpdate(component, context);
+    }
+
+    bool DiscardLocalWorldQueue(uintptr_t controller, int track)
+    {
+        __try
+        {
+            const auto tracks = *reinterpret_cast<uintptr_t*>(controller + 0x60);
+            const int count = *reinterpret_cast<int*>(controller + 0x64);
+            if (track < 0 || track >= 64 || count < 0 || count > 64) return false;
+            if (track >= count) return true; // replay will create a missing track
+            if (!tracks) return false;
+            using Clear = void(__thiscall*)(void*);
+            reinterpret_cast<Clear>(RuntimeAddress(0x00CE6910))(
+                reinterpret_cast<void*>(tracks + track * 0x5C + 4));
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    int __fastcall hConsumeMotion(void* controller, void*, int track, int mode,
+        unsigned timeOffset, std::uint32_t* output)
+    {
+        // A client graph may still queue locomotion after its behavior decision
+        // is suspended. Free that local queue through the native owner; host
+        // replay bypasses this guard and active clips continue to advance.
+        // Queue mutation stays on the existing replay thread; do not clear
+        // queues concurrently from newly admitted behavior worker callbacks.
+        if (GetCurrentThreadId() == g_worldThread.load() && !g_discardingWorldQueue && WorldControlled(reinterpret_cast<uintptr_t>(controller)))
+        {
+            g_discardingWorldQueue = true;
+            const bool discarded = DiscardLocalWorldQueue(reinterpret_cast<uintptr_t>(controller), track);
+            g_discardingWorldQueue = false;
+            if (discarded) { ++g_worldQueueCancelled; return 0; }
+        }
         ++g_hookCalls;
-        oMotionRequest(rig, request, state, transition, queue, output);
-        if (g_applyingRemoteMotion) return;
-        const auto controller = g_localControllerFast.load(std::memory_order_acquire);
-        if (!controller) return;
         NetworkManager::MotionEventPacket packet{};
-        if (!CaptureQueuedRequest(controller, request, reinterpret_cast<uintptr_t>(queue), &packet)) return;
+        const bool captured = IsLocalControllerFast(controller) &&
+            CaptureStartedMotion(reinterpret_cast<uintptr_t>(controller), track, &packet);
+        const int result = oConsumeMotion(controller, track, mode, timeOffset, output);
+        if (!captured) return result;
         ++g_localRequests;
         packet.ActorNetId = g_localPlayerIdFast.load(std::memory_order_acquire);
         packet.PacketSequence = ++g_packetSequence;
         packet.SenderTick = GetTickCount();
+        packet.SpaceKey = EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle());
         g_lastHash.store(packet.MotionHash, std::memory_order_release);
         g_lastSequence.store(packet.PacketSequence, std::memory_order_release);
+        // Every consumption is a new onset, even for identical repeated attacks.
+        // Retransmission of this event retains its serial and is deduplicated.
         if (!TryQueueOutgoingMotion(packet)) ++g_droppedPackets;
+        return result;
     }
 
     uintptr_t ResolveRemoteController(std::uint32_t actorNetId)
@@ -605,9 +722,7 @@ namespace
             int directIndex = -1;
             const uintptr_t actorStateEntry = ResolveActorStateEntryFromHandle(
                 actorStateHandle, &directIndex);
-            const uintptr_t controller = actorStateEntry
-                ? actorStateEntry + kActorStateControllerOffset
-                : 0;
+            const uintptr_t controller = EngineRuntime::ActorStateController(actorStateEntry);
 
             if (controller &&
                 controller != localControllerSnapshot &&
@@ -671,7 +786,7 @@ namespace
     }
 
     bool GuardedReplay(uintptr_t controller, const NetworkManager::MotionEventPacket& packet,
-        const NetworkManager::MotionEventPacket* previous)
+        const NetworkManager::MotionEventPacket* previous, std::uint32_t elapsed = 0, bool worldReplay = false)
     {
         if (!oMotionRequest || !controller || !packet.Animation.RigKey || packet.Animation.Track >= 8) return false;
         __try
@@ -803,7 +918,7 @@ namespace
             // D0F380 maps catalog/index/variant to +34/+60/+64, group to +5C,
             // speed to +74 and variant weight to +78. Only reuse the complete
             // current group after an unchanged request identity; never seek it.
-            if (previous && previous->MotionHash == packet.MotionHash &&
+            if (!packet.Animation.PlaybackStarted && previous && previous->MotionHash == packet.MotionHash &&
                 previous->ParameterB == packet.ParameterB && previous->FlagA == packet.FlagA &&
                 previous->Animation.RigKey == packet.Animation.RigKey &&
                 previous->Animation.ResourceKeyA == packet.Animation.ResourceKeyA &&
@@ -860,7 +975,7 @@ namespace
             const int capacity = *reinterpret_cast<int*>(queue + 8);
             const int read = *reinterpret_cast<int*>(queue + 0x14);
             const auto slots = *reinterpret_cast<uintptr_t*>(queue + 4);
-            if (queued == 1 && slots && capacity > 0 && capacity <= 4096 && read >= 0 && read < capacity)
+            if (!worldReplay && !packet.Animation.PlaybackStarted && queued == 1 && slots && capacity > 0 && capacity <= 4096 && read >= 0 && read < capacity)
             {
                 const auto node = *reinterpret_cast<uintptr_t*>(slots + read * 4);
                 if (node && *reinterpret_cast<int*>(node + 0x38) == packet.ParameterB &&
@@ -884,14 +999,234 @@ namespace
             // descriptor borrows handles and must not retain/release them again.
             oMotionRequest(rigAsset, &request, packet.ParameterB, -1, reinterpret_cast<void*>(queue), nullptr);
             *reinterpret_cast<std::uint8_t*>(queue + 0x20) |= 1;
+            if (packet.Animation.PlaybackStarted || !previous || worldReplay)
+            {
+                // The sender has already passed its graph transition gate.
+                // D42A50 is the native consume-if-queued wrapper (RET 0Ch).
+                // Rechecking CD12D0 here can strand locomotion behind idle,
+                // since sender-local transition scratch is deliberately absent.
+                using Start = int(__thiscall*)(void*, int, unsigned, std::uint32_t*);
+                reinterpret_cast<Start>(RuntimeAddress(0x00D42A50))(
+                    reinterpret_cast<void*>(controller), packet.Animation.Track, 0u - elapsed, nullptr);
+                // Consumption can grow/reallocate the native track array.
+                const auto currentTracks = *reinterpret_cast<uintptr_t*>(controller + 0x60);
+                const int currentCount = *reinterpret_cast<int*>(controller + 0x64);
+                return currentTracks && currentCount > packet.Animation.Track && currentCount <= 64 &&
+                    *reinterpret_cast<int*>(currentTracks + packet.Animation.Track * 0x5C + 0x20) == 0;
+            }
             return true;
         }
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
 
+    // A visual-tree reload or a finished one-shot can leave no live clips.
+    // Recover only an empty/finished controller, never interrupt live playback.
+    bool BuildIdleRecovery(uintptr_t controller, NetworkManager::MotionEventPacket* idle)
+    {
+        __try
+        {
+            const int clips = *reinterpret_cast<int*>(controller + 0x2C);
+            const auto active = *reinterpret_cast<const uintptr_t**>(controller + 0x28);
+            const int tracks = *reinterpret_cast<int*>(controller + 0x64);
+            const auto trackData = *reinterpret_cast<uintptr_t*>(controller + 0x60);
+            if (clips < 0 || clips > 4096 || (clips && !active) || tracks < 0 || tracks > 64 || (tracks && !trackData)) return false;
+            for (int i = 0; i < clips; ++i)
+                if (!active[i] || !(*reinterpret_cast<unsigned short*>(active[i] + 0x80) & 2)) return false;
+            for (int i = 0; i < tracks; ++i)
+                if (*reinterpret_cast<int*>(trackData + i * 0x5C + 0x20) != 0) return false;
+            NativeBlend blend{};
+            if (!CaptureRequestValues(reinterpret_cast<void*>(controller), 0, 0, &blend, &idle->Animation)) return false;
+            idle->MotionHash = *reinterpret_cast<unsigned*>(controller + 0xB0);
+            if (!idle->MotionHash) return false;
+            idle->RequestedVariant = -1;
+            const float speed = 1;
+            std::memcpy(&idle->ParameterA, &speed, 4);
+            // Local recovery only; CE71D0 resolves the receiver's default clip.
+            idle->Animation.PlaybackStarted = 1;
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    // Sample live weights/speed instead of assuming the onset request remains
+    // the graph's current blend. All reads stay on the frame thread.
+    bool RefreshPlayingState(uintptr_t controller, NetworkManager::MotionEventPacket* packet)
+    {
+        __try
+        {
+            if (!controller || !packet->Animation.SelectedVariants) return false;
+            const int trackCount = *reinterpret_cast<int*>(controller + 0x64);
+            const auto tracks = *reinterpret_cast<uintptr_t*>(controller + 0x60);
+            if (!tracks || trackCount <= packet->Animation.Track || trackCount > 64) return false;
+            const auto track = tracks + packet->Animation.Track * 0x5C;
+            const int groupCount = *reinterpret_cast<int*>(track + 0x3C);
+            const auto groups = *reinterpret_cast<const int**>(track + 0x38);
+            if (!groups || groupCount <= 0 || groupCount > 4096) return false;
+            const int group = groups[groupCount - 1];
+            if (group < 0) return false;
+            const int count = *reinterpret_cast<int*>(controller + 0x2C);
+            const auto clips = *reinterpret_cast<const uintptr_t**>(controller + 0x28);
+            if (!clips || count <= 0 || count > 4096) return false;
+            bool found[4]{};
+            unsigned matched = 0, expected = 0;
+            for (int variant : packet->Animation.Variants) if (variant >= 0) ++expected;
+            for (int i = 0; i < count; ++i)
+            {
+                const auto clip = clips[i];
+                if (!clip || *reinterpret_cast<int*>(clip + 0x5C) != group ||
+                    (*reinterpret_cast<unsigned short*>(clip + 0x80) & 2)) continue;
+                const int catalogHandle = *reinterpret_cast<int*>(clip + 0x34);
+                if (ResourceKey(catalogHandle, 5) != packet->Animation.CatalogKey ||
+                    ResourceKey(*reinterpret_cast<int*>(clip + 0x38), 8) != packet->Animation.ResourceKeyA ||
+                    ResourceKey(*reinterpret_cast<int*>(clip + 0x3C), 8) != packet->Animation.ResourceKeyB) return false;
+                using Lookup = uintptr_t(__thiscall*)(void*, int, int);
+                auto* manager = *reinterpret_cast<void**>(RuntimeAddress(0x019F4D44));
+                const auto catalog = reinterpret_cast<Lookup>(RuntimeAddress(0x00A71E80))(manager, catalogHandle, 1);
+                if (!catalog) return false;
+                const int index = *reinterpret_cast<int*>(clip + 0x60);
+                const int namesCount = *reinterpret_cast<int*>(catalog + 4);
+                const auto names = *reinterpret_cast<const std::uint32_t**>(catalog + 8);
+                if (!names || index < 0 || index >= namesCount || namesCount > 65536 || names[index] != packet->MotionHash) return false;
+                const int variant = *reinterpret_cast<int*>(clip + 0x64);
+                int slot = -1;
+                for (int v = 0; v < 4; ++v) if (packet->Animation.Variants[v] == variant) { slot = v; break; }
+                if (slot < 0 || found[slot]) return false;
+                found[slot] = true; ++matched;
+                const float speed = *reinterpret_cast<float*>(clip + 0x74);
+                packet->Animation.Weights[slot] = *reinterpret_cast<float*>(clip + 0x78);
+                std::memcpy(&packet->ParameterA, &speed, sizeof(speed));
+            }
+            if (!expected || matched != expected) return false;
+            packet->Animation.PlaybackStarted = 0;
+            AmalurNet::Packet check{};
+            check.MotionHash = packet->MotionHash; check.RequestedVariant = packet->RequestedVariant;
+            check.ParameterA = packet->ParameterA; check.ParameterB = packet->ParameterB; check.FlagA = packet->FlagA;
+            std::memcpy(check.VisualData, &packet->Animation, sizeof(packet->Animation));
+            return AmalurNet::ValidAnimation(check);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    enum class WorldCaptureStage : unsigned
+    { Controller, Layout, Groups, Variants, Resources, Catalog, MixedGroup, Validation, Empty, Exception, Count };
+
+    bool CaptureWorldTracks(uintptr_t controller, AmalurNet::WorldMotionState* state, WorldCaptureStage* stage)
+    {
+        __try
+        {
+            *stage = WorldCaptureStage::Layout;
+            const auto tracks = *reinterpret_cast<uintptr_t*>(controller + 0x60);
+            const int trackCount = *reinterpret_cast<int*>(controller + 0x64);
+            const auto clips = *reinterpret_cast<const uintptr_t**>(controller + 0x28);
+            const int clipCount = *reinterpret_cast<int*>(controller + 0x2C);
+            if (trackCount == 0 || clipCount == 0) { *stage = WorldCaptureStage::Empty; return false; }
+            if (!tracks || trackCount < 1 || trackCount > 8 || !clips || clipCount < 1 || clipCount > 512) return false;
+            for (int t = 0; t < trackCount; ++t)
+            {
+                const auto track = tracks + t * 0x5C;
+                const int groupsCount = *reinterpret_cast<int*>(track + 0x3C);
+                const auto groups = *reinterpret_cast<const int**>(track + 0x38);
+                if (!groupsCount) continue;
+                *stage = WorldCaptureStage::Groups;
+                if (!groups || groupsCount < 0 || groupsCount > 4096) return false;
+                const int group = groups[groupsCount - 1];
+                if (group < 0) continue;
+                AmalurNet::WorldMotionTrack sample{};
+                for (float& weight : sample.Animation.Weights) weight = 0;
+                unsigned variants = 0;
+                int catalogHandle = 0, catalogIndex = -1, resourceA = 0, resourceB = 0;
+                for (int i = 0; i < clipCount; ++i)
+                {
+                    const auto clip = clips[i];
+                    if (!clip || *reinterpret_cast<int*>(clip + 0x5C) != group ||
+                        (*reinterpret_cast<unsigned short*>(clip + 0x80) & 2)) continue;
+                    const int variant = *reinterpret_cast<int*>(clip + 0x64);
+                    *stage = WorldCaptureStage::Variants;
+                    if (variant < 0 || variant > 65535 || variants == 4) return false;
+                    if (!variants)
+                    {
+                        catalogHandle = *reinterpret_cast<int*>(clip + 0x34);
+                        catalogIndex = *reinterpret_cast<int*>(clip + 0x60);
+                        resourceA = *reinterpret_cast<int*>(clip + 0x38);
+                        resourceB = *reinterpret_cast<int*>(clip + 0x3C);
+                        NativeBlend blend{};
+                        *stage = WorldCaptureStage::Resources;
+                        if (!CaptureRequestValues(reinterpret_cast<void*>(controller), resourceA, resourceB, &blend, &sample.Animation)) return false;
+                        *stage = WorldCaptureStage::Catalog;
+                        sample.Animation.CatalogKey = ResourceKey(catalogHandle, 5);
+                        if (!sample.Animation.CatalogKey) return false;
+                        using Lookup = uintptr_t(__thiscall*)(void*, int, int);
+                        auto* manager = *reinterpret_cast<void**>(RuntimeAddress(0x019F4D44));
+                        const auto catalog = reinterpret_cast<Lookup>(RuntimeAddress(0x00A71E80))(manager, catalogHandle, 1);
+                        if (!catalog) return false;
+                        const int count = *reinterpret_cast<int*>(catalog + 4);
+                        const auto names = *reinterpret_cast<const std::uint32_t**>(catalog + 8);
+                        if (!names || catalogIndex < 0 || catalogIndex >= count || count > 65536) return false;
+                        sample.Hash = names[catalogIndex];
+                        sample.SpeedBits = *reinterpret_cast<int*>(clip + 0x74);
+                        // +48 is the native start clock, not a process pointer.
+                        sample.Onset = *reinterpret_cast<std::uint32_t*>(clip + 0x48);
+                        sample.Group = static_cast<std::uint32_t>(group);
+                        sample.Elapsed = *reinterpret_cast<std::uint32_t*>(controller + 0x24) - sample.Onset;
+                        sample.Animation.StartOffset = *reinterpret_cast<std::uint32_t*>(clip + 0x50);
+                        sample.Animation.Track = static_cast<std::uint8_t>(t);
+                        sample.Animation.SelectedVariants = 1;
+                    }
+                    else if (*reinterpret_cast<int*>(clip + 0x34) != catalogHandle ||
+                        *reinterpret_cast<int*>(clip + 0x60) != catalogIndex ||
+                        *reinterpret_cast<int*>(clip + 0x38) != resourceA ||
+                        *reinterpret_cast<int*>(clip + 0x3C) != resourceB ||
+                        *reinterpret_cast<int*>(clip + 0x74) != sample.SpeedBits)
+                    { *stage = WorldCaptureStage::MixedGroup; return false; }
+                    for (unsigned v = 0; v < variants; ++v)
+                        if (sample.Animation.Variants[v] == variant) return false;
+                    sample.Animation.Variants[variants] = variant;
+                    sample.Animation.Weights[variants++] = *reinterpret_cast<float*>(clip + 0x78);
+                }
+                if (variants)
+                {
+                    AmalurNet::CanonicalizeWorldVariants(sample);
+                    state->Tracks[state->Count++] = sample;
+                }
+            }
+            AmalurNet::Packet check{};
+            check.VisualBytes = sizeof(*state);
+            std::memcpy(check.VisualData, state, sizeof(*state));
+            *stage = state->Count ? WorldCaptureStage::Validation : WorldCaptureStage::Empty;
+            return state->Count && AmalurNet::ValidWorldMotion(check);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { *stage = WorldCaptureStage::Exception; return false; }
+    }
+
+    NetworkManager::MotionEventPacket WorldEvent(const AmalurNet::WorldMotionTrack& track)
+    {
+        NetworkManager::MotionEventPacket packet{};
+        packet.MotionHash = track.Hash; packet.ParameterA = track.SpeedBits;
+        packet.ParameterB = -1; packet.RequestedVariant = track.Animation.Variants[0];
+        packet.Animation = track.Animation;
+        return packet;
+    }
+
     void FlushOutgoingMotion()
     {
         if (!g_canSendMotionFast.load(std::memory_order_acquire)) return;
+        const auto controller = g_localControllerFast.load(std::memory_order_acquire);
+        static ULONGLONG nextBlendCapture = 0;
+        if (GetTickCount64() >= nextBlendCapture)
+        {
+            nextBlendCapture = GetTickCount64() + 50;
+            std::array<NetworkManager::MotionEventPacket, 8> states{};
+            { std::lock_guard<std::mutex> lock(g_outgoingMutex); states = g_latestMotion; }
+            const auto space = EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle());
+            for (auto state : states)
+                if (space && state.SpaceKey == space && state.MotionHash && RefreshPlayingState(controller, &state))
+                {
+                    const auto capturedSequence = state.PacketSequence;
+                    state.SenderTick = GetTickCount();
+                    state.PacketSequence = ++g_packetSequence;
+                    TryQueueOutgoingMotion(state, &capturedSequence);
+                }
+        }
         bool sent = false;
         for (int processed = 0; processed < kMaxOutgoingMotionPerPump; ++processed)
         {
@@ -923,13 +1258,140 @@ namespace
             latest = g_latestMotion;
         }
         for (const auto& state : latest)
-            if (state.MotionHash && NetworkManager::SendMotionEvent(state)) ++g_sentPackets;
+            if (state.MotionHash)
+            {
+                auto current = state;
+                if (RefreshPlayingState(controller, &current))
+                {
+                    // This is a fresh live sample, not a transport retry. Send
+                    // its refreshed weights/speed with a new state serial so
+                    // the receiver does not discard it as an old onset.
+                    current.SenderTick = GetTickCount();
+                    current.PacketSequence = ++g_packetSequence;
+                    // A native onset may have arrived during capture. Use the
+                    // same generation check as the 50 ms refresh so a stale
+                    // baseline cannot overtake a newly queued attack.
+                    TryQueueOutgoingMotion(current, &state.PacketSequence);
+                }
+            }
     }
 
 }
 
 namespace MotionReplication
 {
+    bool HasWorldController(uintptr_t object)
+    {
+        return WorldController(object) != 0;
+    }
+
+    bool CaptureWorldActor(uintptr_t object, AmalurNet::WorldMotionState& state)
+    {
+        state = {};
+        const auto controller = WorldController(object);
+        auto stage = WorldCaptureStage::Controller;
+        const bool captured = controller && CaptureWorldTracks(controller, &state, &stage);
+        // Frame-thread aggregate diagnostics: distinguish static scenery with
+        // no clips from a broken controller/resource mapping, without per-NPC spam.
+        static unsigned succeeded = 0, failed[static_cast<unsigned>(WorldCaptureStage::Count)]{};
+        static ULONGLONG nextReport = 0;
+        if (captured) ++succeeded;
+        else { ++failed[static_cast<unsigned>(stage)]; state = {}; }
+        const auto now = GetTickCount64();
+        if (now >= nextReport)
+        {
+            Logger::WriteFormat(Logger::Level::Debug,
+                "World capture ok=%u controller=%u layout=%u groups=%u variants=%u resources=%u catalog=%u mixed=%u validation=%u empty=%u exceptions=%u",
+                succeeded, failed[0], failed[1], failed[2], failed[3], failed[4], failed[5], failed[6], failed[7], failed[8], failed[9]);
+            nextReport = now + 5000;
+        }
+        return captured;
+    }
+
+    void ClearWorldActors()
+    {
+        g_worldPlayback.clear();
+        g_worldRetryAfter.clear();
+        std::lock_guard<std::mutex> lock(g_authorityMutex);
+        g_authority.clear();
+    }
+
+    void ReleaseWorldActor(std::uint32_t handle)
+    {
+        for (auto it = g_worldPlayback.begin(); it != g_worldPlayback.end();)
+            if (it->second.Handle == handle)
+            { DropAuthority(it->first); g_worldRetryAfter.erase(it->first); it = g_worldPlayback.erase(it); }
+            else ++it;
+    }
+
+    bool ApplyWorldActor(uintptr_t object, std::uint32_t handle, std::uint32_t space,
+        const AmalurNet::WorldMotionState& state, std::uint64_t receivedAt)
+    {
+        g_worldThread.store(GetCurrentThreadId());
+        const auto now = GetTickCount64();
+        for (auto it = g_worldPlayback.begin(); it != g_worldPlayback.end();)
+            if (now - it->second.Received > 1500) { DropAuthority(it->first); it = g_worldPlayback.erase(it); } else ++it;
+        for (auto it = g_worldRetryAfter.begin(); it != g_worldRetryAfter.end();)
+            if (it->second <= now) it = g_worldRetryAfter.erase(it); else ++it;
+        const auto controller = WorldController(object);
+        if (!controller) return false;
+        if (!g_behaviorTarget || !g_hookInstalled.load() || NetworkManager::GetMode() != NetworkManager::Mode::Client ||
+            !state.Count || state.Count > 8 || now - receivedAt > 1500 || handle == PositionTracker::GetObjectHandle())
+        { DropAuthority(controller); g_worldPlayback.erase(controller); return false; }
+        AmalurNet::Packet check{};
+        check.VisualBytes = sizeof(state); std::memcpy(check.VisualData, &state, sizeof(state));
+        if (!AmalurNet::ValidWorldMotion(check)) { DropAuthority(controller); g_worldPlayback.erase(controller); return false; }
+        if (g_worldRetryAfter.count(controller)) return false;
+        const auto old = g_worldPlayback.find(controller);
+        const bool same = old != g_worldPlayback.end() && old->second.Object == object && old->second.Handle == handle && old->second.Space == space;
+        if (same && old->second.Received == receivedAt && !std::memcmp(&old->second.State, &state, sizeof(state))) return true;
+        bool success = true;
+        const bool wasApplying = g_applyingRemoteMotion;
+        g_applyingRemoteMotion = true;
+        for (unsigned i = 0; i < state.Count; ++i)
+        {
+            const auto& track = state.Tracks[i];
+            const AmalurNet::WorldMotionTrack* previous = nullptr;
+            if (same) for (unsigned j = 0; j < old->second.State.Count; ++j)
+                if (old->second.State.Tracks[j].Animation.Track == track.Animation.Track) previous = &old->second.State.Tracks[j];
+            auto packet = WorldEvent(track);
+            auto prior = previous ? WorldEvent(*previous) : NetworkManager::MotionEventPacket{};
+            packet.Animation.PlaybackStarted = !previous || previous->Onset != track.Onset ||
+                previous->Group != track.Group || previous->Hash != track.Hash ||
+                previous->Animation.CatalogKey != track.Animation.CatalogKey ||
+                previous->Animation.ResourceKeyA != track.Animation.ResourceKeyA ||
+                previous->Animation.ResourceKeyB != track.Animation.ResourceKeyB ||
+                previous->Animation.StartOffset != track.Animation.StartOffset ||
+                std::memcmp(previous->Animation.Variants, track.Animation.Variants, sizeof(track.Animation.Variants));
+            // Local speculative graph nodes are not host onsets. Remove them
+            // before looking for the already-playing host group, otherwise
+            // every blend update can restart a perfectly valid active clip.
+            if (!DiscardLocalWorldQueue(controller, track.Animation.Track) ||
+                !GuardedReplay(controller, packet, previous ? &prior : nullptr, track.Elapsed, true)) { success = false; break; }
+        }
+        g_applyingRemoteMotion = wasApplying;
+        if (success)
+        {
+            g_worldPlayback[controller] = {object, handle, space, receivedAt, state};
+            std::lock_guard<std::mutex> lock(g_authorityMutex);
+            g_authority[controller] = {object, handle, space, receivedAt};
+        }
+        else
+        {
+            DropAuthority(controller);
+            g_worldPlayback.erase(controller); // never freeze AI on failed replay
+            g_worldRetryAfter[controller] = now + 250;
+        }
+        static ULONGLONG nextReport = 0;
+        if (now >= nextReport)
+        {
+            Logger::WriteFormat(Logger::Level::Debug, "World authority controllers=%u behaviorHeld=%u queuesCancelled=%u lastReplay=%u",
+                static_cast<unsigned>(g_worldPlayback.size()), g_worldBehaviorHeld.load(), g_worldQueueCancelled.load(), success ? 1u : 0u);
+            nextReport = now + 5000;
+        }
+        return success;
+    }
+
     void Initialize()
     {
         if (g_hookInstalled.load(std::memory_order_acquire))
@@ -950,17 +1412,17 @@ namespace MotionReplication
             SetStatus("Motion hook target address unavailable");
             Logger::Write(
                 Logger::Level::Error,
-                "Motion replication hook skipped: sub_D1D5D0 target address unavailable");
+                "Motion replication hook skipped: sub_D405C0 target address unavailable");
             return;
         }
 
-        const std::uint8_t expected[]{ 0x51, 0x53, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18 };
+        const std::uint8_t expected[]{ 0x81, 0xEC, 0xA4, 0, 0, 0, 0x53, 0x55 };
         std::uint8_t actual[sizeof(expected)]{};
         if (!EngineRuntime::ReadBytes(target, actual, sizeof(actual)) ||
             std::memcmp(actual, expected, sizeof(actual)))
         {
             SetStatus("Animation ABI signature mismatch");
-            Logger::Write(Logger::Level::Error, "D1D5D0 signature mismatch; animation hook not installed");
+            Logger::Write(Logger::Level::Error, "D405C0 signature mismatch; animation hook not installed");
             return;
         }
         const std::uint8_t catalogExpected[]{ 0x83, 0xEC, 0x08, 0x53, 0x55, 0x8B, 0xE9 };
@@ -972,12 +1434,25 @@ namespace MotionReplication
             Logger::Write(Logger::Level::Error, "CCB840 signature mismatch; animation hook not installed");
             return;
         }
+        const std::uint8_t enqueueExpected[]{ 0x51, 0x53, 0x55, 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x18 };
+        const std::uint8_t startExpected[]{ 0x8B, 0x44, 0x24, 0x04, 0x8B, 0xD0, 0x6B, 0xD2, 0x5C };
+        std::uint8_t enqueueActual[sizeof(enqueueExpected)]{}, startActual[sizeof(startExpected)]{};
+        if (!EngineRuntime::ReadBytes(RuntimeAddress(0x00D1D5D0), enqueueActual, sizeof(enqueueActual)) ||
+            std::memcmp(enqueueActual, enqueueExpected, sizeof(enqueueActual)) ||
+            !EngineRuntime::ReadBytes(RuntimeAddress(0x00D42A50), startActual, sizeof(startActual)) ||
+            std::memcmp(startActual, startExpected, sizeof(startActual)))
+        {
+            SetStatus("Animation playback ABI mismatch");
+            Logger::Write(Logger::Level::Error, "D1D5D0/D42A50 signature mismatch; animation hook not installed");
+            return;
+        }
+        oMotionRequest = reinterpret_cast<MotionRequestFn>(RuntimeAddress(0x00D1D5D0));
         g_hookTarget = reinterpret_cast<void*>(target);
 
         MH_STATUS status = MH_CreateHook(
             g_hookTarget,
-            reinterpret_cast<void*>(&hMotionRequest),
-            reinterpret_cast<void**>(&oMotionRequest));
+            reinterpret_cast<void*>(&hConsumeMotion),
+            reinterpret_cast<void**>(&oConsumeMotion));
         if (status != MH_OK)
         {
             SetStatus("Motion hook create failed");
@@ -1001,14 +1476,32 @@ namespace MotionReplication
             MH_RemoveHook(g_hookTarget);
             g_hookTarget = nullptr;
             oMotionRequest = nullptr;
+            oConsumeMotion = nullptr;
             return;
         }
 
         g_hookInstalled.store(true, std::memory_order_release);
+        // PartBehavior::update, called through vtable+34 by DA7090. It is
+        // actor-specific and RET 4; do not suspend the global processor.
+        const std::uint8_t behaviorExpected[]{0x56,0x57,0x33,0xFF,0x8B,0xF1};
+        const std::uint8_t clearExpected[]{0x53,0x57,0x8B,0xF9,0x33,0xDB,0x56};
+        std::uint8_t behaviorActual[sizeof(behaviorExpected)]{}, clearActual[sizeof(clearExpected)]{};
+        void* behavior = reinterpret_cast<void*>(RuntimeAddress(0x00F248B0));
+        if (EngineRuntime::ReadBytes(reinterpret_cast<uintptr_t>(behavior), behaviorActual, sizeof(behaviorActual)) &&
+            !std::memcmp(behaviorActual, behaviorExpected, sizeof(behaviorActual)) &&
+            EngineRuntime::ReadBytes(RuntimeAddress(0x00CE6910), clearActual, sizeof(clearActual)) &&
+            !std::memcmp(clearActual, clearExpected, sizeof(clearActual)) &&
+            MH_CreateHook(behavior, reinterpret_cast<void*>(&hBehaviorUpdate), reinterpret_cast<void**>(&oBehaviorUpdate)) == MH_OK)
+        {
+            if (MH_EnableHook(behavior) == MH_OK) g_behaviorTarget = behavior;
+            else { MH_RemoveHook(behavior); oBehaviorUpdate = nullptr; }
+        }
+        Logger::Write(g_behaviorTarget ? "World NPC behavior hook installed; authority requires successful host animation replay" :
+            "World NPC behavior hook unavailable; NPC AI remains local");
         SetStatus("Motion hook installed - no-scan mode");
         Logger::WriteFormat(
             Logger::Level::Success,
-            "Motion replication hook installed: sub_D1D5D0 runtime=0x%08X (no-scan hot path)",
+            "Motion replication hook installed: committed-playback sub_D405C0 runtime=0x%08X (no-scan hot path)",
             static_cast<unsigned int>(target));
     }
 
@@ -1016,6 +1509,13 @@ namespace MotionReplication
     {
         if (!g_hookInstalled.exchange(false, std::memory_order_acq_rel))
             return;
+
+        if (g_behaviorTarget)
+        {
+            MH_DisableHook(g_behaviorTarget);
+            MH_RemoveHook(g_behaviorTarget);
+            g_behaviorTarget = nullptr; oBehaviorUpdate = nullptr;
+        }
 
         if (g_hookTarget)
         {
@@ -1035,6 +1535,7 @@ namespace MotionReplication
         g_canSendMotionFast.store(false, std::memory_order_release);
         g_hookTarget = nullptr;
         oMotionRequest = nullptr;
+        oConsumeMotion = nullptr;
         SetStatus("Motion hook stopped");
         Logger::Write("Motion replication hook stopped");
     }
@@ -1045,26 +1546,29 @@ namespace MotionReplication
             return;
 
         // All controller discovery and network work happens here instead of in
-        // D1D5D0. The hook does an owner comparison, bounded resource-key
-        // lookups for the local player only, and a non-blocking queue attempt.
+        // D405C0. The hook also cancels speculative client queues for NPCs with
+        // a valid host lease; other controllers retain the native path.
         RefreshNetworkFastState();
         RefreshLocalControllerCache();
         FlushOutgoingMotion();
 
         NetworkManager::MotionEventPacket packet{};
-        const auto now = GetTickCount64();
         for (unsigned read = 0; read < 32 && NetworkManager::PopMotionEvent(packet); ++read)
         {
             ++g_receivedPackets;
-            if (!packet.ReceivedAtMs) packet.ReceivedAtMs = now;
+            if (!packet.ReceivedAtMs) packet.ReceivedAtMs = GetTickCount64();
             if (g_pendingIncoming.size() >= 128) { g_pendingIncoming.pop_front(); ++g_droppedPackets; }
             g_pendingIncoming.push_back(packet);
         }
+        const auto localSpace = EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle());
+        const auto peers = NetworkManager::GetPeers();
+        // The receive worker may timestamp a packet while this frame drains the queue.
+        const auto now = GetTickCount64();
         const auto attempts = (std::min)(g_pendingIncoming.size(), static_cast<std::size_t>(kMaxIncomingMotionPerPump));
         for (std::size_t processed = 0; processed < attempts; ++processed)
         {
             packet = g_pendingIncoming.front(); g_pendingIncoming.pop_front();
-            if (now - packet.ReceivedAtMs > 750) { ++g_droppedPackets; continue; }
+            if (!localSpace || packet.SpaceKey != localSpace || now - packet.ReceivedAtMs > 750) { ++g_droppedPackets; continue; }
             g_lastHash.store(packet.MotionHash, std::memory_order_release);
             g_lastSequence.store(packet.PacketSequence, std::memory_order_release);
 
@@ -1074,6 +1578,11 @@ namespace MotionReplication
                 continue;
             }
 
+            const auto peer = std::find_if(peers.begin(), peers.end(), [&](const NetworkManager::PeerInfo& value)
+                { return value.PlayerId == packet.ActorNetId; });
+            if (peer == peers.end() || !peer->Connected || !peer->HasSnapshot ||
+                !peer->Snapshot.DefinitionHandle || peer->Snapshot.SpaceKey != packet.SpaceKey)
+            { ++g_droppedPackets; continue; }
             const auto proxy = RemotePlayerManager::GetProxyDiagnostics(packet.ActorNetId);
             if (!proxy.Connected) { ++g_droppedPackets; continue; }
             const uintptr_t controller = proxy.AppearanceRefreshApplied ? ResolveRemoteController(packet.ActorNetId) : 0;
@@ -1118,13 +1627,36 @@ namespace MotionReplication
                 }
             }
         }
+        static ULONGLONG nextIdleCheck = 0;
+        if (now >= nextIdleCheck)
+        {
+            nextIdleCheck = now + 250;
+            for (const auto id : RemotePlayerManager::GetActiveProxyPlayerIds())
+            {
+                const auto proxy = RemotePlayerManager::GetProxyDiagnostics(id);
+                if (!proxy.Connected || !proxy.AppearanceRefreshApplied) continue;
+                const auto controller = ResolveRemoteController(id);
+                NetworkManager::MotionEventPacket idle{};
+                if (!controller || !BuildIdleRecovery(controller, &idle)) continue;
+                idle.ActorNetId = id;
+                g_applyingRemoteMotion = true;
+                const bool recovered = GuardedReplay(controller, idle, nullptr);
+                g_applyingRemoteMotion = false;
+                if (recovered) Logger::WriteFormat(Logger::Level::Debug, "Recovered empty remote animation controller player=%u", id);
+            }
+        }
         if (now - g_lastMotionSummary >= 5000)
         {
             g_lastMotionSummary = now;
+            std::uint32_t localClock = 0;
+            const auto localController = g_localControllerFast.load();
+            const bool clockReadable = localController && SafeRead(localController + 0x24, localClock);
             Logger::WriteFormat(Logger::Level::Debug,
                 "Motion counters sent=%llu received=%llu replayed=%llu dropped=%llu pending=%u local=0x%08X hook=%llu localRequests=%llu",
                 g_sentPackets.load(), g_receivedPackets.load(), g_replayCount.load(), g_droppedPackets.load(),
                 static_cast<unsigned>(g_pendingIncoming.size()), static_cast<unsigned>(g_localControllerFast.load()), g_hookCalls.load(), g_localRequests.load());
+            Logger::WriteFormat(Logger::Level::Debug, "Local animation clock readable=%u tick=%u",
+                clockReadable ? 1u : 0u, localClock);
         }
     }
 
@@ -1150,6 +1682,7 @@ namespace MotionReplication
 
     void ResetForWorldTransition()
     {
+        ClearWorldActors();
         g_pendingIncoming.clear();
         g_appliedMotion.clear();
         g_nextStateResend = 0;

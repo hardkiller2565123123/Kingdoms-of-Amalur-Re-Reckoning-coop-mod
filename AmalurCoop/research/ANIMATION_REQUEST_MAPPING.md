@@ -1,5 +1,18 @@
 # Native clip queue mapping - 2026-10-13
 
+## Current capture path (October 16, protocol v9)
+
+This supersedes the queue-insertion capture described below. D1D5D0 receives speculative graph requests: D27920/D1E140 can clear and rebuild those candidates before CD12D0 approves playback. Capturing them as started clips was incorrect. CD12D0 can also leave a receiver request behind an unfinished looping clip when node+3C is -1 and the state requires sender-local transition scratch.
+
+Capture now hooks D405C0 (thiscall, controller plus four stack arguments, RET 10h), which consumes an approved request. It copies the queue HEAD before the native function frees it, resolves its catalog/hash and selected variants, calls the native function exactly once, then emits a PlaybackStarted event. Every consumption gets a new animation serial, including identical repeated sword swings. Network retries retain that serial and remain deduplicated.
+
+PlaybackStarted uses one previously reserved byte in AnimationRequest; protocol v9 rejects older semantics while keeping packet/request sizes 1148/84. Replay resolves receiver-owned resources, enqueues through D1D5D0, then uses native D42A50(controller, track, 0, nullptr), RET 0Ch, to consume the already-approved start. This avoids requiring the sender's graph transition scratch again. No native graph state or raw pointer is transferred. Track storage is reacquired afterward because native consumption can reallocate it. Non-start state updates retain the existing reuse path.
+
+`verify_committed_motion.py` reproduces the actual CD12D0 blocked-loop case, executes the native D42A50 -> D405C0 path (mocking downstream resource/clip services), verifies head-index consumption, variant/speed forwarding, node freeing and stack cleanup, and confirms an empty queue cannot start twice. It passes alongside verify_queue_abi.py. Protocol validation regressions are added but not compiled, per the user's no-build request.
+
+Live rendering is not verified. Continuous active blend-weight changes that do not consume a new clip, removed-track events, late-join playhead reconstruction, and exact playhead timing remain incomplete. This fixes a demonstrated transition/capture defect, not every animation subsystem.
+
+
 Mapped executable: `koa.exe`, SHA-256 `16a400f6e8fc10dbe446a9e57717de9fbe975ef17c004f4ca405e2e4e09cb314`. Addresses are preferred-image VAs, image base `0x400000`.
 
 ## Why the previous hook missed movement

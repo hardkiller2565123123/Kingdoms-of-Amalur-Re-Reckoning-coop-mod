@@ -1,0 +1,14 @@
+{
+  "impaired": true,
+  "relay": {
+    "received": 622,
+    "dropped": 88,
+    "duplicated": 48,
+    "delayed": 107
+  },
+  "relay_errors": [],
+  "client_exit": 0,
+  "host_exit": 0,
+  "client_output": "state=1 visual=1 motion=1 world=1 journal=1 peers=1 sent=135 received=156 dropped=22\nstate=1 visual=1 motion=1 world=1 journal=1 peers=1 sent=271 received=315 dropped=46\nPASS client process: bidirectional player state, NPC pose/health/animation, 121-entry multipart quest journal, repeated after reconnect\n",
+  "host_output": "state=1 visual=1 motion=1 world=0 journal=0 peers=0 sent=350 received=262 dropped=47\r\nPASS host process: bidirectional player transform/vitals/name/visual/motion; two joins with distinct IDs and departure cleanup\r\n"
+}

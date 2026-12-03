@@ -71,8 +71,8 @@ namespace
         bool HasAddress = false;
         std::uint32_t PlayerId = 0;
         std::uint32_t LastSequence = 0;
-        std::uint32_t LastMotionSequence = 0;
-        bool HasMotionSequence = false;
+        std::uint32_t LastMotionSequence[8]{};
+        bool HasMotionSequence[8]{};
         std::uint64_t ConnectionId = 0;
         std::uint64_t LastTransformMs = 0;
         std::uint64_t LastSeenMs = 0;
@@ -106,6 +106,37 @@ namespace
     std::vector<DiscoveredHostState> g_discoveredHosts;
     std::deque<NetworkManager::MotionEventPacket> g_motionQueue;
     std::deque<NetworkManager::MotionEventPacket> g_motionOutgoing;
+    struct MotionRetry { NetworkManager::MotionEventPacket Event; std::uint64_t Due; unsigned Remaining; };
+    std::deque<MotionRetry> g_motionRetries;
+
+    std::vector<NetworkManager::WorldActorObservation> g_worldOutgoing;
+    std::map<std::uint32_t, NetworkManager::WorldActorObservation> g_worldLastSent;
+    std::map<std::uint32_t, NetworkManager::WorldActorObservation> g_hostWorldActors;
+    std::set<std::uint32_t> g_worldRosterKeys;
+    std::uint32_t g_worldRosterSpace = 0, g_worldRosterSequence = 0;
+    bool g_hasWorldRoster = false;
+    std::uint64_t g_nextWorldRoster = 0;
+    std::uint64_t g_worldCapturedAt = 0;
+    std::uint32_t g_clockSpace = 0, g_clockEncoded = 0;
+    std::uint64_t g_clockReceived = 0;
+    AmalurNet::QuestJournal g_localJournal, g_hostJournal;
+    AmalurNet::QuestJournalTransfer g_journalTransfer;
+    bool g_hasLocalJournal = false, g_hasHostJournal = false;
+    std::size_t g_journalChunk = 0;
+    std::uint64_t g_nextJournalSend = 0;
+    std::uint32_t g_journalOwner = 0;
+
+    void ResetWorldRoster()
+    {
+        g_worldRosterKeys.clear(); g_worldRosterSpace = g_worldRosterSequence = 0;
+        g_hasWorldRoster = false; g_nextWorldRoster = 0;
+        g_clockSpace = g_clockEncoded = 0; g_clockReceived = 0;
+        g_localJournal = {}; g_hostJournal = {}; g_journalTransfer = {};
+        g_hasLocalJournal = g_hasHostJournal = false; g_journalChunk = 0; g_nextJournalSend = 0;
+        g_journalOwner = 0;
+    }
+    std::size_t g_worldCursor = 0;
+    std::uint64_t g_nextWorldSend = 0;
 
     std::uint32_t g_localPlayerId = 0;
     std::uint32_t g_nextHostPlayerId = 2;
@@ -118,6 +149,7 @@ namespace
     std::uint64_t g_lastRoster = 0;
     std::vector<std::uint8_t> g_localVisual;
     std::vector<std::uint8_t> g_localAppearanceKey;
+    std::vector<std::uint8_t> g_pendingAppearanceKey;
     std::uint32_t g_localVisualRevision = 0;
     std::uint64_t g_lastVisualCapture = 0;
     float g_localRotation[4]{ 0, 0, 0, 1 };
@@ -135,6 +167,8 @@ namespace
     std::uint32_t g_serverPingMs = 0;
 
     NetworkManager::PlayerSnapshot g_localSnapshot{};
+    std::string g_localCharacterName;
+    std::uint32_t g_characterNameOwner = 0;
     bool g_hasLocalSnapshot = false;
     std::uint32_t g_localSnapshotRevision = 0;
 
@@ -144,6 +178,7 @@ namespace
     std::uint64_t g_lastSnapshot = 0;
     std::uint64_t g_serverLastSeen = 0;
     std::uint16_t g_port = AmalurNet::DefaultPort;
+    std::uint16_t g_localBoundPort = 0;
 
     std::uint64_t g_packetsSent = 0;
     std::uint64_t g_packetsReceived = 0;
@@ -296,6 +331,7 @@ namespace
 
     void CloseSocket()
     {
+        g_localBoundPort = 0;
         if (g_socket != INVALID_SOCKET)
         {
             closesocket(g_socket);
@@ -328,6 +364,14 @@ namespace
             return false;
         }
 
+        int localLength = sizeof(local);
+        if (getsockname(g_socket, reinterpret_cast<sockaddr*>(&local), &localLength) == SOCKET_ERROR)
+        {
+            CloseSocket();
+            return false;
+        }
+        g_localBoundPort = ntohs(local.sin_port);
+
         u_long nonBlocking = 1;
         if (ioctlsocket(g_socket, FIONBIO, &nonBlocking) == SOCKET_ERROR)
         {
@@ -346,6 +390,8 @@ namespace
         g_peers.clear();
         g_motionQueue.clear();
         g_motionOutgoing.clear();
+        g_motionRetries.clear();
+        g_worldOutgoing.clear(); g_worldLastSent.clear(); g_hostWorldActors.clear(); g_worldCursor = 0; g_nextWorldSend = 0; ResetWorldRoster();
         g_localPlayerId = 0;
         g_nextHostPlayerId = 2;
         g_sequence = 0;
@@ -357,6 +403,7 @@ namespace
         g_lastRoster = 0;
         g_localVisual.clear();
         g_localAppearanceKey.clear();
+        g_pendingAppearanceKey.clear();
         g_localVisualRevision = 0;
         g_lastVisualCapture = 0;
         g_hasLocalRotation = false;
@@ -507,6 +554,7 @@ namespace
         packet.Type = PacketType::MotionEvent;
         packet.PlayerId = g_localPlayerId;
         packet.Sequence = ++g_sequence;
+        packet.DefinitionHandle = event.SpaceKey;
         packet.MotionHash = event.MotionHash;
         packet.RequestedVariant = event.RequestedVariant;
         packet.ParameterA = event.ParameterA;
@@ -534,6 +582,8 @@ namespace
 
         snapshot.DefinitionHandle = PositionTracker::GetDefinitionHandle();
         snapshot.PlayerSetupValue = PositionTracker::GetPlayerSetupValue();
+        snapshot.SpaceKey = EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle());
+        EngineRuntime::GetActorHealth(object, snapshot.Vitals.Health, snapshot.Vitals.MaxHealth);
 
         if (EngineRuntime::GetComponent(object, kTransformComponentId, true))
             snapshot.Flags |= NetworkManager::SnapshotHasTransformComponent;
@@ -560,6 +610,9 @@ namespace
         packet.PlayerSetupValue = snapshot.PlayerSetupValue;
         packet.SnapshotFlags = snapshot.Flags;
         packet.SnapshotRevision = snapshot.Revision;
+        std::memcpy(&packet.ParameterA, &snapshot.SpaceKey, sizeof(snapshot.SpaceKey));
+        packet.VisualBytes = sizeof(snapshot.Vitals);
+        std::memcpy(packet.VisualData, &snapshot.Vitals, sizeof(snapshot.Vitals));
         return packet;
     }
 
@@ -578,6 +631,7 @@ namespace
         const auto position = PositionTracker::GetPosition();
         Packet packet{};
         packet.Type = PacketType::Transform;
+        packet.DefinitionHandle = g_localSnapshot.SpaceKey; // type-specific stable space key
         packet.PlayerId = g_localPlayerId;
         packet.Sequence = ++g_sequence;
         packet.X = position.X;
@@ -607,10 +661,14 @@ namespace
 
         SendPeerJoinedTo(address, peer.PlayerId);
 
+        if (peer.HasSnapshot)
+            SendTo(address, MakeSnapshotPacket(peer.PlayerId, peer.Snapshot));
+
         if (peer.HasTransform)
         {
             Packet transform{};
             transform.Type = PacketType::Transform;
+            transform.DefinitionHandle = peer.Snapshot.SpaceKey;
             transform.PlayerId = peer.PlayerId;
             transform.Sequence = peer.LastSequence ? peer.LastSequence : ++g_sequence;
             transform.X = peer.Position.X;
@@ -624,24 +682,26 @@ namespace
             SendTo(address, transform);
         }
 
-        if (peer.HasSnapshot)
-            SendTo(address, MakeSnapshotPacket(peer.PlayerId, peer.Snapshot));
     }
 
     void QueueMotion(const Packet& packet, PeerState& peer)
     {
         const std::uint32_t sequence = packet.Sequence;
-        if (peer.HasMotionSequence && !AmalurNet::IsNewer(sequence, peer.LastMotionSequence))
+        AmalurNet::AnimationRequest animation{};
+        std::memcpy(&animation, packet.VisualData, sizeof(animation));
+        const auto track = animation.Track;
+        if (track >= 8 || (peer.HasMotionSequence[track] && !AmalurNet::IsNewer(sequence, peer.LastMotionSequence[track])))
         {
             ++g_dropped;
             return;
         }
 
-        peer.LastMotionSequence = sequence;
-        peer.HasMotionSequence = true;
+        peer.LastMotionSequence[track] = sequence;
+        peer.HasMotionSequence[track] = true;
 
         NetworkManager::MotionEventPacket event{};
         event.ActorNetId = packet.PlayerId;
+        event.SpaceKey = packet.DefinitionHandle;
         event.MotionHash = packet.MotionHash;
         event.RequestedVariant = packet.RequestedVariant;
         event.ParameterA = packet.ParameterA;
@@ -760,6 +820,8 @@ namespace
             if (!ReceiveVisual(packet, peer)) return false;
             break;
         case PacketType::Transform:
+            if (peer.HasSnapshot && (!peer.Snapshot.DefinitionHandle ||
+                packet.DefinitionHandle != peer.Snapshot.SpaceKey)) return false;
             if ((peer.HasTransform && !AmalurNet::IsNewer(packet.Sequence, peer.LastSequence)) ||
                 !std::isfinite(packet.X) || !std::isfinite(packet.Y) || !std::isfinite(packet.Z))
                 return false;
@@ -782,20 +844,40 @@ namespace
             peer.LastTransformMs = NowMs();
             break;
         case PacketType::PlayerSnapshot:
-            if (!packet.SnapshotRevision || packet.DefinitionHandle < 2 ||
+        {
+            std::uint32_t spaceKey = 0;
+            std::memcpy(&spaceKey, &packet.ParameterA, sizeof(spaceKey));
+            if (!AmalurNet::ValidPlayerVitals(packet) || !packet.SnapshotRevision || packet.DefinitionHandle == 1 ||
+                (!packet.DefinitionHandle && (packet.PlayerSetupValue || packet.SnapshotFlags || spaceKey)) ||
                 (packet.SnapshotFlags & ~7u) ||
                 (peer.HasSnapshot && packet.SnapshotRevision != peer.Snapshot.Revision &&
                  !AmalurNet::IsNewer(packet.SnapshotRevision, peer.Snapshot.Revision)))
                 return false;
+            const bool changedSpace = !peer.HasSnapshot || peer.Snapshot.SpaceKey != spaceKey;
             peer.Snapshot = { packet.DefinitionHandle, packet.PlayerSetupValue,
-                packet.SnapshotFlags, packet.SnapshotRevision };
+                packet.SnapshotFlags, packet.SnapshotRevision, spaceKey };
+            if (packet.VisualBytes == sizeof(peer.Snapshot.Vitals))
+                std::memcpy(&peer.Snapshot.Vitals, packet.VisualData, sizeof(peer.Snapshot.Vitals));
             peer.HasSnapshot = true;
+            if (!packet.DefinitionHandle || changedSpace)
+            {
+                peer.HasTransform = false; peer.HasRotation = false; peer.LastTransformMs = 0;
+                g_motionQueue.erase(std::remove_if(g_motionQueue.begin(), g_motionQueue.end(),
+                    [&peer](const NetworkManager::MotionEventPacket& event)
+                    { return event.ActorNetId == peer.PlayerId; }), g_motionQueue.end());
+            }
             break;
+        }
         case PacketType::MotionEvent:
         {
             const auto seq = packet.Sequence;
-            if (!AmalurNet::ValidAnimation(packet) ||
-                (peer.HasMotionSequence && !AmalurNet::IsNewer(seq, peer.LastMotionSequence)))
+            if (!AmalurNet::ValidAnimation(packet)) return false;
+            AmalurNet::AnimationRequest animation{};
+            std::memcpy(&animation, packet.VisualData, sizeof(animation));
+            const auto track = animation.Track;
+            if ((peer.HasSnapshot && (!peer.Snapshot.DefinitionHandle ||
+                packet.DefinitionHandle != peer.Snapshot.SpaceKey)) ||
+                (peer.HasMotionSequence[track] && !AmalurNet::IsNewer(seq, peer.LastMotionSequence[track])))
                 return false;
             QueueMotion(packet, peer);
             break;
@@ -910,6 +992,76 @@ namespace
         if (!g_localPlayerId || packet.SessionId != g_sessionId)
             return;
 
+        if (packet.Type == PacketType::QuestJournal)
+        {
+            if (packet.PlayerId != 1 || !g_hasLocalSnapshot || !g_localSnapshot.DefinitionHandle) return;
+            AmalurNet::QuestJournal journal;
+            if (g_journalTransfer.Accept(packet, journal))
+            {
+                journal.ReceivedAtMs = now; g_hostJournal = std::move(journal); g_hasHostJournal = true;
+                g_serverLastSeen = now;
+            }
+            return;
+        }
+        if (packet.Type == PacketType::WorldRoster)
+        {
+            if (packet.PlayerId != 1 || !g_hasLocalSnapshot ||
+                packet.DefinitionHandle != g_localSnapshot.SpaceKey || !AmalurNet::ValidWorldRoster(packet))
+            { ++g_dropped; return; }
+            if (g_hasWorldRoster && !AmalurNet::IsNewer(packet.Sequence, g_worldRosterSequence)) return;
+            std::set<std::uint32_t> keys;
+            for (std::size_t i = 0; i < packet.VisualBytes; i += sizeof(std::uint32_t))
+            {
+                std::uint32_t key = 0; std::memcpy(&key, packet.VisualData + i, sizeof(key));
+                keys.insert(key);
+            }
+            g_worldRosterKeys = std::move(keys);
+            g_worldRosterSpace = packet.DefinitionHandle; g_worldRosterSequence = packet.Sequence;
+            g_hasWorldRoster = true;
+            g_clockSpace = packet.DefinitionHandle;
+            g_clockEncoded = packet.SenderTick;
+            g_clockReceived = now;
+            for (auto it = g_hostWorldActors.begin(); it != g_hostWorldActors.end();)
+                if (it->second.SpaceKey == g_worldRosterSpace && !g_worldRosterKeys.count(it->first) &&
+                    !AmalurNet::IsNewer(it->second.Sequence, g_worldRosterSequence))
+                    it = g_hostWorldActors.erase(it);
+                else ++it;
+            g_serverLastSeen = now;
+            return;
+        }
+
+        if (packet.Type == PacketType::WorldActor)
+        {
+            // HandleClientPacket has already authenticated endpoint, connection,
+            // and session. Only host observations for our current space qualify.
+            if (packet.PlayerId != 1 || !packet.MotionHash || !packet.DefinitionHandle ||
+                !g_hasLocalSnapshot || packet.DefinitionHandle != g_localSnapshot.SpaceKey ||
+                !AmalurNet::ValidWorldActor(packet))
+            { ++g_dropped; return; }
+            if (g_hasWorldRoster && g_worldRosterSpace == packet.DefinitionHandle &&
+                !g_worldRosterKeys.count(packet.MotionHash) &&
+                !AmalurNet::IsNewer(packet.Sequence, g_worldRosterSequence)) return;
+            auto found = g_hostWorldActors.find(packet.MotionHash);
+            if (found != g_hostWorldActors.end() && !AmalurNet::IsNewer(packet.Sequence, found->second.Sequence))
+                return;
+            if (found == g_hostWorldActors.end() && g_hostWorldActors.size() >= 256)
+            { ++g_dropped; return; }
+            g_hostWorldActors[packet.MotionHash] = {packet.DefinitionHandle, packet.MotionHash,
+                {packet.X, packet.Y, packet.Z}, packet.Sequence, now,
+                static_cast<std::uint32_t>(packet.ParameterA), static_cast<std::uint32_t>(packet.ParameterB)};
+            if (packet.VisualBytes == sizeof(AmalurNet::WorldMotionState))
+                std::memcpy(&g_hostWorldActors[packet.MotionHash].Motion, packet.VisualData, sizeof(AmalurNet::WorldMotionState));
+            if (packet.Reserved & 1)
+            {
+                auto& actor = g_hostWorldActors[packet.MotionHash];
+                float length = 0; for (float v : packet.Rotation) length += v * v;
+                for (unsigned i = 0; i < 4; ++i) actor.Rotation[i] = packet.Rotation[i] / std::sqrt(length);
+                actor.HasRotation = true;
+            }
+            g_serverLastSeen = now;
+            return;
+        }
+
         if (packet.Type == PacketType::VisualAck)
         {
             if (packet.PlayerId == g_localPlayerId && packet.VisualRevision == g_localVisualRevision)
@@ -954,6 +1106,8 @@ namespace
             g_peers.clear();
             g_motionQueue.clear();
             g_motionOutgoing.clear();
+            g_motionRetries.clear();
+            g_worldOutgoing.clear(); g_worldLastSent.clear(); g_hostWorldActors.clear(); g_worldCursor = 0; g_nextWorldSend = 0; ResetWorldRoster();
             g_visualOutgoing.clear();
             g_sessionId = 0;
             g_connectionId = NewConnectionId();
@@ -1020,8 +1174,8 @@ namespace
         SendRosterTo(newcomer.Address);
         // The host is always player 1.
         SendPeerJoinedTo(newcomer.Address, g_localPlayerId);
-        SendLocalTransformTo(newcomer.Address);
         SendLocalSnapshotTo(newcomer.Address);
+        SendLocalTransformTo(newcomer.Address);
 
         for (const auto& peer : g_peers)
         {
@@ -1180,6 +1334,7 @@ namespace
         const auto position = PositionTracker::GetPosition();
         Packet packet{};
         packet.Type = PacketType::Transform;
+        packet.DefinitionHandle = g_localSnapshot.SpaceKey; // type-specific stable space key
         packet.PlayerId = g_localPlayerId;
         packet.Sequence = ++g_sequence;
         packet.X = position.X;
@@ -1248,6 +1403,18 @@ namespace
 
 namespace NetworkManager
 {
+    void SetLocalCharacterName(const std::string& name)
+    {
+        if (name.empty() || name.size() >= sizeof(AmalurNet::PlayerVitals::Name) ||
+            !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name.data(), static_cast<int>(name.size()), nullptr, 0)) return;
+        for (unsigned char c : name) if (c < 32 || c == 127) return;
+        const auto owner = PositionTracker::GetObjectHandle();
+        if (!owner) return;
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        g_localCharacterName = name; g_characterNameOwner = owner;
+    }
+
     void CaptureLocalSnapshot()
     {
         // Native metadata is sampled at 30 Hz; wire transforms keep their own cadence.
@@ -1281,23 +1448,51 @@ namespace NetworkManager
         std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
         if (!lock.owns_lock()) return;
         if (captureSession != g_sessionId || captureConnection != g_connectionId) return;
+        const auto journalOwner = current.DefinitionHandle ? PositionTracker::GetObjectHandle() : 0;
+        if (journalOwner != g_journalOwner)
+        {
+            g_journalOwner = journalOwner;
+            g_hasLocalJournal = g_hasHostJournal = false; g_journalTransfer = {};
+            g_journalChunk = 0; g_nextJournalSend = 0;
+        }
         g_hasLocalRotation = hasRotation;
         if (hasRotation) std::memcpy(g_localRotation, rotation, sizeof(rotation));
-        if (captured && appearanceKey != g_localAppearanceKey)
+        if (captured)
         {
-            g_localAppearanceKey = std::move(appearanceKey);
-            g_localVisual = std::move(visual);
-            if (!++g_localVisualRevision) ++g_localVisualRevision;
+            if (appearanceKey == g_localAppearanceKey) g_pendingAppearanceKey.clear();
+            else if (g_localVisual.empty() || appearanceKey == g_pendingAppearanceKey)
+            {
+                // Initial appearance is immediate. Changes must persist across
+                // two captures so transient weapon/visibility transitions do not
+                // repeatedly destroy and recreate the remote animation graph.
+                g_pendingAppearanceKey.clear();
+                g_localAppearanceKey = std::move(appearanceKey);
+                g_localVisual = std::move(visual);
+                if (!++g_localVisualRevision) ++g_localVisualRevision;
+            }
+            else
+            {
+                std::size_t first = 0;
+                while (first < appearanceKey.size() && first < g_localAppearanceKey.size() &&
+                    appearanceKey[first] == g_localAppearanceKey[first]) ++first;
+                Logger::WriteFormat(Logger::Level::Debug,
+                    "Appearance candidate waiting for stability: firstDiff=%u oldBytes=%u newBytes=%u",
+                    static_cast<unsigned>(first), static_cast<unsigned>(g_localAppearanceKey.size()),
+                    static_cast<unsigned>(appearanceKey.size()));
+                g_pendingAppearanceKey = std::move(appearanceKey);
+            }
         }
-        if (current.DefinitionHandle < 2)
-        {
-            g_hasLocalSnapshot = false;
-            return;
-        }
+        // Publish an explicit not-loaded snapshot instead of silently keeping
+        // the last world pose alive while this process loads or returns to menu.
+        if (current.DefinitionHandle < 2 || !(current.Flags & SnapshotHasTransformComponent)) current = {};
+        if (current.DefinitionHandle && g_characterNameOwner == PositionTracker::GetObjectHandle())
+            std::memcpy(current.Vitals.Name, g_localCharacterName.data(), g_localCharacterName.size());
+        if (!current.DefinitionHandle) { g_localCharacterName.clear(); g_characterNameOwner = 0; }
         if (!g_hasLocalSnapshot ||
             current.DefinitionHandle != g_localSnapshot.DefinitionHandle ||
             current.PlayerSetupValue != g_localSnapshot.PlayerSetupValue ||
-            current.Flags != g_localSnapshot.Flags)
+            current.Flags != g_localSnapshot.Flags || current.SpaceKey != g_localSnapshot.SpaceKey ||
+            std::memcmp(&current.Vitals, &g_localSnapshot.Vitals, sizeof(current.Vitals)))
         {
             if (!++g_localSnapshotRevision)
                 ++g_localSnapshotRevision;
@@ -1444,6 +1639,8 @@ namespace NetworkManager
                 g_peers.clear();
                 g_motionQueue.clear();
                 g_motionOutgoing.clear();
+                g_motionRetries.clear();
+                g_worldOutgoing.clear(); g_worldLastSent.clear(); g_hostWorldActors.clear(); g_worldCursor = 0; g_nextWorldSend = 0; ResetWorldRoster();
                 g_visualOutgoing.clear();
                 g_sessionId = 0;
                 g_connectionId = NewConnectionId();
@@ -1483,8 +1680,111 @@ namespace NetworkManager
         for (unsigned sent = 0; sent < 8 && !g_motionOutgoing.empty(); ++sent)
         {
             const auto event = g_motionOutgoing.front(); g_motionOutgoing.pop_front();
+            if (event.SpaceKey != g_localSnapshot.SpaceKey) continue;
             SendMotionNow(event);
+            if (event.Animation.PlaybackStarted)
+            {
+                if (g_motionRetries.size() >= 64) g_motionRetries.pop_front();
+                g_motionRetries.push_back({event, now + 50, 2});
+            }
         }
+        const auto retryCount = (std::min)(g_motionRetries.size(), std::size_t(16));
+        for (std::size_t i = 0; i < retryCount; ++i)
+        {
+            auto retry = g_motionRetries.front(); g_motionRetries.pop_front();
+            if (retry.Event.SpaceKey != g_localSnapshot.SpaceKey ||
+                GetTickCount() - retry.Event.SenderTick > 250) continue;
+            if (now < retry.Due) { g_motionRetries.push_back(retry); continue; }
+            SendMotionNow(retry.Event); // retain animation serial; receiver will not restart it
+            if (--retry.Remaining) { retry.Due = now + 50; g_motionRetries.push_back(retry); }
+        }
+        if (mode == Mode::Host && g_hasLocalJournal && g_hasLocalSnapshot && g_localSnapshot.DefinitionHandle &&
+            now >= g_nextJournalSend && now - g_localJournal.ReceivedAtMs <= 3000)
+        {
+            const auto total = g_localJournal.Records.size() * sizeof(AmalurNet::QuestRecord);
+            constexpr auto chunkSize = sizeof(Packet::VisualData);
+            const auto count = (std::max)(std::size_t(1), (total + chunkSize - 1) / chunkSize);
+            if (g_journalChunk >= count) g_journalChunk = 0;
+            Packet p{}; p.Type = PacketType::QuestJournal; p.PlayerId = 1;
+            p.Sequence = ++g_sequence; p.SnapshotRevision = g_localJournal.Revision;
+            p.DefinitionHandle = g_localJournal.Tracked; p.VisualBytes = static_cast<std::uint32_t>(total);
+            p.VisualIndex = static_cast<std::uint16_t>(g_journalChunk); p.VisualCount = static_cast<std::uint16_t>(count);
+            const auto offset = g_journalChunk * chunkSize;
+            const auto length = (std::min)(chunkSize, total - offset);
+            if (length) std::memcpy(p.VisualData, reinterpret_cast<const std::uint8_t*>(g_localJournal.Records.data()) + offset, length);
+            BroadcastHostPacket(p);
+            if (++g_journalChunk == count) { g_journalChunk = 0; g_nextJournalSend = now + 1000; }
+        }
+        // A paused render thread or unavailable actor table can stop publishing
+        // while UDP continues to run. Re-sending its last census as fresh
+        // would keep NPCs pinned to obsolete poses indefinitely.
+        if (mode == Mode::Host && !g_worldOutgoing.empty() && now - g_worldCapturedAt > 1500)
+        {
+            g_worldOutgoing.clear();
+            g_worldLastSent.clear();
+            g_worldCursor = 0;
+            g_nextWorldRoster = 0;
+        }
+        if (mode == Mode::Host && g_hasLocalSnapshot && g_localSnapshot.SpaceKey && now >= g_nextWorldRoster)
+        {
+            Packet roster{}; roster.Type = PacketType::WorldRoster; roster.PlayerId = 1;
+            roster.Sequence = ++g_sequence; roster.DefinitionHandle = g_localSnapshot.SpaceKey;
+            if (g_clockSpace == roster.DefinitionHandle && now - g_clockReceived <= 1500)
+                roster.SenderTick = g_clockEncoded;
+            for (const auto& actor : g_worldOutgoing)
+                if (actor.SpaceKey == roster.DefinitionHandle)
+                {
+                    std::memcpy(roster.VisualData + roster.VisualBytes, &actor.EntityKey, sizeof(actor.EntityKey));
+                    roster.VisualBytes += sizeof(actor.EntityKey);
+                }
+            BroadcastHostPacket(roster);
+            g_nextWorldRoster = now + 250;
+        }
+        if (mode == Mode::Host && now >= g_nextWorldSend)
+        {
+            unsigned count = 0, examined = 0;
+            while (g_worldCursor < g_worldOutgoing.size() && examined++ < 128 && count < 8)
+            {
+                const auto& actor = g_worldOutgoing[g_worldCursor++];
+                if (actor.SpaceKey != g_localSnapshot.SpaceKey) continue;
+                const auto previous = g_worldLastSent.find(actor.EntityKey);
+                if (previous != g_worldLastSent.end())
+                {
+                    const auto& old = previous->second;
+                    const float delta = std::fabs(old.Position.X-actor.Position.X) + std::fabs(old.Position.Y-actor.Position.Y) + std::fabs(old.Position.Z-actor.Position.Z);
+                    if (now-old.ReceivedAtMs < 1000 && old.SpaceKey == actor.SpaceKey && delta < 0.05f &&
+                        old.Health == actor.Health && old.MaxHealth == actor.MaxHealth && old.HasRotation == actor.HasRotation &&
+                        (!actor.HasRotation || !std::memcmp(old.Rotation, actor.Rotation, sizeof(actor.Rotation))) &&
+                        !std::memcmp(&old.Motion, &actor.Motion, sizeof(actor.Motion))) continue;
+                }
+                ++count;
+                auto sent = actor; sent.ReceivedAtMs = now; g_worldLastSent[actor.EntityKey] = sent;
+                Packet world{}; world.Type = PacketType::WorldActor; world.PlayerId = 1;
+                world.Sequence = ++g_sequence; world.DefinitionHandle = actor.SpaceKey;
+                world.MotionHash = actor.EntityKey;
+                world.VisualBytes = sizeof(actor.Motion);
+                std::memcpy(world.VisualData, &actor.Motion, sizeof(actor.Motion));
+                world.X = actor.Position.X; world.Y = actor.Position.Y; world.Z = actor.Position.Z;
+                if (actor.MaxHealth)
+                {
+                    world.FlagA = 1;
+                    world.ParameterA = static_cast<std::int32_t>(actor.Health);
+                    world.ParameterB = static_cast<std::int32_t>(actor.MaxHealth);
+                }
+                if (actor.HasRotation)
+                {
+                    world.Reserved = 1;
+                    std::memcpy(world.Rotation, actor.Rotation, sizeof(world.Rotation));
+                }
+                BroadcastHostPacket(world);
+            }
+            if (g_worldCursor >= g_worldOutgoing.size())
+            { g_worldCursor = 0; g_nextWorldSend = now + 33; }
+        }
+        for (auto it = g_hostWorldActors.begin(); it != g_hostWorldActors.end();)
+            if (now - it->second.ReceivedAtMs > 3000 || it->second.SpaceKey != g_localSnapshot.SpaceKey)
+                it = g_hostWorldActors.erase(it);
+            else ++it;
         PumpVisuals(now);
         PruneDiscoveredHosts(now);
     }
@@ -1507,6 +1807,7 @@ namespace NetworkManager
             return false;
         }
 
+        g_port = g_localBoundPort; // port 0 asks Windows to choose the listening port
         g_sessionId = NewConnectionId();
         if (!g_sessionId)
         {
@@ -1516,7 +1817,7 @@ namespace NetworkManager
         }
         g_localPlayerId = 1;
         g_mode.store(Mode::Host, std::memory_order_release);
-        g_status = "Hosting in-game on UDP " + std::to_string(port);
+        g_status = "Hosting in-game on UDP " + std::to_string(g_port);
         UpdateLobby();
         Logger::Write(Logger::Level::Success, g_status);
         return true;
@@ -1626,7 +1927,7 @@ namespace NetworkManager
         stats.BytesReceived = g_bytesReceived;
         stats.DroppedPackets = g_dropped;
         stats.LocalPlayerId = g_localPlayerId;
-        stats.BoundPort = g_port;
+        stats.BoundPort = g_localBoundPort;
 
         if (g_mode.load(std::memory_order_acquire) == Mode::Client)
             stats.CurrentPingMs = g_serverPingMs;
@@ -1759,6 +2060,98 @@ namespace NetworkManager
                 return a.Port < b.Port;
             });
         return result;
+    }
+
+    void PublishQuestJournal(const AmalurNet::QuestJournal& journal)
+    {
+        if (!AmalurNet::ValidQuestJournal(journal)) return;
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || g_mode.load() != Mode::Host) return;
+        const bool changed = !g_hasLocalJournal || journal.Tracked != g_localJournal.Tracked ||
+            journal.Records.size() != g_localJournal.Records.size() ||
+            (!journal.Records.empty() && std::memcmp(journal.Records.data(), g_localJournal.Records.data(),
+                journal.Records.size() * sizeof(AmalurNet::QuestRecord)));
+        const auto revision = g_localJournal.Revision + (changed ? 1u : 0u);
+        g_localJournal = journal; g_localJournal.Revision = revision; g_localJournal.ReceivedAtMs = NowMs();
+        g_hasLocalJournal = true;
+        if (changed) { g_journalChunk = 0; g_nextJournalSend = 0; }
+    }
+
+    bool GetHostQuestJournal(AmalurNet::QuestJournal& journal)
+    {
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || g_mode.load() != Mode::Client || !g_hasHostJournal ||
+            NowMs() - g_hostJournal.ReceivedAtMs > 3000) return false;
+        journal = g_hostJournal; return true;
+    }
+
+    bool ExchangeWorldClock(std::uint32_t space, std::uint32_t& ticks)
+    {
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || !space || !g_hasLocalSnapshot || g_localSnapshot.SpaceKey != space) return false;
+        const auto now = NowMs();
+        if (g_mode.load() == Mode::Host && ticks < AmalurNet::WorldDayTicks)
+        {
+            g_clockSpace = space; g_clockEncoded = ticks + 1; g_clockReceived = now;
+        }
+        if (g_mode.load() != Mode::Client || g_clockSpace != space || !g_clockEncoded ||
+            now - g_clockReceived > 1500) return false;
+        ticks = g_clockEncoded - 1;
+        return true;
+    }
+
+    void PublishWorldActors(const std::vector<WorldActorObservation>& actors)
+    {
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock() || g_mode.load() != Mode::Host) return;
+        g_worldCapturedAt = NowMs();
+        g_worldOutgoing.clear();
+        std::set<std::uint32_t> names, duplicates;
+        for (const auto& actor : actors)
+            if (!names.insert(actor.EntityKey).second) duplicates.insert(actor.EntityKey);
+        for (const auto& actor : actors)
+        {
+            if (g_worldOutgoing.size() == 128) break;
+            if (!actor.EntityKey || duplicates.count(actor.EntityKey) || !actor.SpaceKey ||
+                actor.SpaceKey != g_localSnapshot.SpaceKey || !std::isfinite(actor.Position.X) ||
+                !std::isfinite(actor.Position.Y) || !std::isfinite(actor.Position.Z) ||
+                actor.Health > actor.MaxHealth || actor.MaxHealth > 0x7FFFFFFFu) continue;
+            if (actor.HasRotation)
+            {
+                float norm = 0;
+                for (float v : actor.Rotation) norm += v * v;
+                if (!std::isfinite(norm) || norm < 0.5f || norm > 1.5f) continue;
+            }
+            Packet motionCheck{};
+            motionCheck.VisualBytes = sizeof(actor.Motion);
+            std::memcpy(motionCheck.VisualData, &actor.Motion, sizeof(actor.Motion));
+            if (!AmalurNet::ValidWorldMotion(motionCheck)) continue;
+            g_worldOutgoing.push_back(actor);
+        }
+        if (g_worldCursor >= g_worldOutgoing.size()) g_worldCursor = 0;
+        std::set<std::uint32_t> active;
+        for (const auto& actor : g_worldOutgoing) active.insert(actor.EntityKey);
+        for (auto it = g_worldLastSent.begin(); it != g_worldLastSent.end();)
+            if (!active.count(it->first)) it = g_worldLastSent.erase(it); else ++it;
+    }
+
+    std::vector<WorldActorObservation> GetHostWorldActors()
+    {
+        std::vector<WorldActorObservation> result;
+        GetHostWorldActors(result);
+        return result;
+    }
+
+    bool GetHostWorldActors(std::vector<WorldActorObservation>& result)
+    {
+        std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return false;
+        result.clear();
+        const auto now = NowMs();
+        for (const auto& entry : g_hostWorldActors)
+            if (entry.second.SpaceKey == g_localSnapshot.SpaceKey && now - entry.second.ReceivedAtMs <= 3000)
+                result.push_back(entry.second);
+        return true;
     }
 
     bool SendMotionEvent(const MotionEventPacket& event)

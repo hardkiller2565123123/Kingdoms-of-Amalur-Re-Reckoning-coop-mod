@@ -108,6 +108,8 @@
     <ClCompile Include="ResearchLab.cpp">
       <Filter>Features</Filter>
     </ClCompile>
+    <ClCompile Include="WorldActorSync.cpp"><Filter>Features</Filter></ClCompile>
+    <ClCompile Include="QuestSync.cpp"><Filter>Features</Filter></ClCompile>
     <ClCompile Include="RuntimeInspector.cpp">
       <Filter>Features</Filter>
     </ClCompile>
@@ -211,6 +213,9 @@
     <ClInclude Include="ResearchLab.h">
       <Filter>Features</Filter>
     </ClInclude>
+    <ClInclude Include="WorldActorSync.h"><Filter>Features</Filter></ClInclude>
+    <ClInclude Include="QuestSync.h"><Filter>Features</Filter></ClInclude>
+    <ClInclude Include="QuestJournalProtocol.h"><Filter>Features</Filter></ClInclude>
     <ClInclude Include="RuntimeInspector.h">
       <Filter>Features</Filter>
     </ClInclude>

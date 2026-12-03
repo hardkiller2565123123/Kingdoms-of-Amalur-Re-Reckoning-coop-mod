@@ -3,6 +3,7 @@
 #include "EngineRuntime.h"
 #include "NativeVisualCalls.h"
 #include <cmath>
+#include <cstring>
 #include "Logger.h"
 #include "MotionReplication.h"
 #include "NetworkManager.h"
@@ -20,6 +21,7 @@
 #include <Windows.h>
 
 #include <atomic>
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <map>
@@ -30,7 +32,29 @@
 
 namespace
 {
-    std::atomic<DWORD> g_poseThread{ 0 };
+    // Script destroy_actor uses F32170(registry, handle, true), which queues
+    // destruction for the engine's safe update phase rather than freeing now.
+    bool QueueProxyDestruction(std::uint32_t handle, uintptr_t expectedRuntime)
+    {
+        if (!handle) return true;
+        if (handle == PositionTracker::GetObjectHandle()) return false;
+        const auto runtime = EngineRuntime::ResolveActorHandle(handle);
+        if (!runtime || (expectedRuntime && runtime != expectedRuntime)) return true; // already gone/reused
+        const auto root = EngineRuntime::GetRuntimeRoot();
+        const auto fn = EngineRuntime::RuntimeAddress(0x00F32170);
+        const unsigned char expected[]{0x53,0x8B,0x5C,0x24,0x08,0x56,0x57,0x53};
+        unsigned char actual[sizeof(expected)]{};
+        if (!root || !EngineRuntime::ReadBytes(fn, actual, sizeof(actual)) ||
+            std::memcmp(actual, expected, sizeof(actual))) return false;
+        __try
+        {
+            using Destroy = void(__thiscall*)(void*, std::uint32_t, bool);
+            reinterpret_cast<Destroy>(fn)(reinterpret_cast<void*>(root + 0x2238), handle, true);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
     constexpr uintptr_t kSetActorWorldPositionIda = 0x00F5DD50;
     constexpr std::uint64_t kRemoteTransformTimeoutMs = 3000;
     constexpr ULONGLONG kSpawnRetryMs = 5000;
@@ -74,6 +98,10 @@ namespace
         GameState::Vec3 RenderPosition{};
         float RenderRotation[4]{ 0, 0, 0, 1 };
         ULONGLONG LastSmoothTick = 0;
+        // Native transform value is 0x30 bytes (AC5560 copies its flag at +2C).
+        // Publish a value, not a live C6 pointer, to render callbacks.
+        alignas(16) unsigned char PublishedMatrix[0x30]{};
+        ULONGLONG MatrixPublishedAt = 0;
         bool HasRenderRotation = false;
         std::uint64_t LastSeenMs = 0;
         ULONGLONG LastSpawnAttempt = 0;
@@ -163,6 +191,7 @@ namespace
     void ClearProxyRuntime(Proxy& proxy)
     {
         proxy.LastSmoothTick = 0;
+        proxy.MatrixPublishedAt = 0;
         proxy.HasRenderRotation = false;
         proxy.LastRuntimeCheck = 0;
         proxy.MissingRuntimeSince = 0;
@@ -544,25 +573,22 @@ namespace RemotePlayerManager
 {
     uintptr_t PrepareRenderMatrix(uintptr_t rendering)
     {
-        if (GetCurrentThreadId() != g_poseThread.load(std::memory_order_relaxed) ||
-            !g_worldReady.load(std::memory_order_acquire)) return 0;
+        if (!g_worldReady.load(std::memory_order_acquire)) return 0;
+        alignas(16) thread_local unsigned char matrix[0x30];
         uintptr_t runtime = 0, transform = 0;
         std::uint32_t handle = 0;
-        GameState::Vec3 target{};
-        float rotation[4]{};
-        bool hasRotation = false;
         {
-            std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
-            if (!lock.owns_lock()) return 0;
+            // No native calls while holding this lock. Publication only copies
+            // a small value; rendering never changes C6 or calls setters.
+            std::lock_guard<std::mutex> lock(g_mutex);
             for (const auto& pair : g_proxies)
             {
                 const auto& proxy = pair.second;
-                if (!proxy.Connected || !proxy.LastSmoothTick || proxy.AppearanceComponent != rendering ||
-                    GetTickCount64() - proxy.LastSmoothTick > kRemoteTransformTimeoutMs) continue;
+                if (!proxy.Connected || !proxy.MatrixPublishedAt || proxy.AppearanceComponent != rendering ||
+                    GetTickCount64() - proxy.MatrixPublishedAt > kRemoteTransformTimeoutMs) continue;
                 runtime = proxy.RuntimeObject; transform = proxy.TransformComponent;
-                handle = proxy.ObjectHandle; target = proxy.RenderPosition;
-                hasRotation = proxy.HasRenderRotation;
-                for (unsigned i = 0; i < 4; ++i) rotation[i] = proxy.RenderRotation[i];
+                handle = proxy.ObjectHandle;
+                std::memcpy(matrix, proxy.PublishedMatrix, sizeof(matrix));
                 break;
             }
         }
@@ -570,19 +596,7 @@ namespace RemotePlayerManager
             EngineRuntime::ResolveActorHandle(handle) != runtime ||
             EngineRuntime::GetComponent(runtime, 6, true) != transform ||
             EngineRuntime::GetComponent(runtime, 7, true) != rendering) return 0;
-        float current[8]{};
-        if (!EngineRuntime::ReadBytes(transform + 0x24, current, sizeof(current))) return 0;
-        float delta = 0, opposite = 0;
-        for (unsigned i = 0; i < 4; ++i)
-        {
-            delta += std::fabs(current[4+i] - rotation[i]);
-            opposite += std::fabs(current[4+i] + rotation[i]);
-        }
-        if (hasRotation && delta > 0.0001f && opposite > 0.0001f && !ApplyRotation(transform, rotation)) return 0;
-        if ((std::fabs(current[0]-target.X) > 0.01f || std::fabs(current[1]-target.Y) > 0.01f ||
-            std::fabs(current[2]-target.Z) > 0.01f) &&
-            !CallSetWorldPosition(transform, {target.X, target.Y, target.Z, 1.0f})) return 0;
-        return transform + 0x54; // same matrix F3DBD0 passes to F116B0
+        return reinterpret_cast<uintptr_t>(matrix);
     }
 
     void SetVisualSyncResult(std::uint32_t playerId, std::uint32_t revision, bool applied)
@@ -648,16 +662,18 @@ namespace RemotePlayerManager
 
     void Update()
     {
-        g_poseThread.store(GetCurrentThreadId(), std::memory_order_relaxed);
         const auto peers = NetworkManager::GetPeers();
         const ULONGLONG now = GetTickCount64();
         const bool worldReady = UpdateWorldGate();
+        const auto localSpace = worldReady ? EngineRuntime::GetActorSpaceKey(PositionTracker::GetObjectHandle()) : 0;
         const auto join = NetworkManager::GetJoinGeneration();
         if (worldReady && join && join != g_arrivedJoin && NetworkManager::GetMode() == NetworkManager::Mode::Client)
         {
             for (const auto& host : peers)
             {
                 if (host.PlayerId != 1 || !host.Connected || !host.HasTransform ||
+                    !host.HasSnapshot || !localSpace || host.Snapshot.SpaceKey != localSpace ||
+                    !host.Snapshot.DefinitionHandle ||
                     !host.LastTransformMs || now - host.LastTransformMs > kRemoteTransformTimeoutMs) continue;
                 const auto transform = PositionTracker::GetTransformComponent();
                 const EngineVec4 arrival{ host.Position.X + 100.0f, host.Position.Y, host.Position.Z, 1.0f };
@@ -691,7 +707,9 @@ namespace RemotePlayerManager
             for (const auto& peer : peers)
             {
                 if (!peer.PlayerId || !peer.Connected ||
-                    (!peer.HasTransform && !peer.HasSnapshot))
+                    !peer.HasSnapshot || !localSpace || peer.Snapshot.SpaceKey != localSpace ||
+                    !peer.Snapshot.DefinitionHandle ||
+                    !peer.HasTransform)
                 {
                     continue;
                 }
@@ -816,8 +834,13 @@ namespace RemotePlayerManager
             for (auto& pair : g_proxies)
             {
                 if (!activeIds.count(pair.first))
+                {
                     pair.second.Connected = false;
+                    pair.second.SpawnQueued = false;
+                }
             }
+            g_spawnQueue.erase(std::remove_if(g_spawnQueue.begin(), g_spawnQueue.end(),
+                [&activeIds](std::uint32_t id) { return !activeIds.count(id); }), g_spawnQueue.end());
 
             std::size_t visible = 0;
             for (const auto& pair : g_proxies)
@@ -832,12 +855,36 @@ namespace RemotePlayerManager
             }
             else if (activeIds.empty())
             {
-                g_status = "Waiting for remote players";
+                g_status = localSpace ? "Waiting for remote players in the same space" : "Waiting for local space identity";
             }
             else
             {
                 g_status = "Remote targets: " + std::to_string(activeIds.size()) +
                     ", player-style proxies: " + std::to_string(visible);
+            }
+        }
+
+        // Native destruction runs on the game frame thread, outside our lock.
+        // Keep failed requests tracked so they can retry; never destroy locals.
+        struct Departure { std::uint32_t Id, Handle; uintptr_t Runtime; };
+        std::vector<Departure> departures;
+        if (worldReady)
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            for (const auto& pair : g_proxies) if (!pair.second.Connected)
+                departures.push_back({pair.first, pair.second.ObjectHandle, pair.second.RuntimeObject});
+        }
+        for (const auto& departed : departures)
+        {
+            if (!QueueProxyDestruction(departed.Handle, departed.Runtime)) continue;
+            MotionReplication::InvalidateRemoteController(departed.Id);
+            PlayerLifecycleSync::NotifyProxyRemoved(departed.Id);
+            std::lock_guard<std::mutex> lock(g_mutex);
+            const auto it = g_proxies.find(departed.Id);
+            if (it != g_proxies.end() && !it->second.Connected && it->second.ObjectHandle == departed.Handle)
+            {
+                g_proxies.erase(it);
+                Logger::WriteFormat(Logger::Level::Info, "Departed player %u queued for native despawn (handle=%08X)", departed.Id, departed.Handle);
             }
         }
 
@@ -866,6 +913,18 @@ namespace RemotePlayerManager
             const bool turned = move.HasRotation && rotationDelta > 0.0001f && oppositeDelta > 0.0001f;
             if (turned) ApplyRotation(move.Transform, move.Rotation);
             if (moved) MoveProxy(move.PlayerId, move.Transform, move.Target);
+            unsigned char matrix[0x30]{};
+            if (EngineRuntime::ReadBytes(move.Transform + 0x54, matrix, sizeof(matrix)))
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                const auto it = g_proxies.find(move.PlayerId);
+                if (it != g_proxies.end() && it->second.TransformComponent == move.Transform &&
+                    it->second.ObjectHandle == handle)
+                {
+                    std::memcpy(it->second.PublishedMatrix, matrix, sizeof(matrix));
+                    it->second.MatrixPublishedAt = now;
+                }
+            }
             // Visual loading/animation may dirty the render tree even when
             // the peer stands still. Always publish the authoritative C6 pose.
             RefreshRenderTransform(EngineRuntime::GetComponent(runtime, 7));
@@ -912,9 +971,9 @@ namespace RemotePlayerManager
         std::lock_guard<std::mutex> lock(g_mutex);
         g_manualDummy = false;
         g_dummyPosition = {};
-        g_spawnQueue.clear();
-        g_proxies.clear();
-        g_status = "Proxy tracking cleared (spawned actors remain game-managed)";
+        // Update removes the dummy through the same native departure path.
+        // Do not discard identities (or unrelated connected peers) here.
+        g_status = "Manual proxy removal queued";
     }
 
     bool HasDummy()

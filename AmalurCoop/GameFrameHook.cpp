@@ -1,3 +1,6 @@
+#include "WorldActorSync.h"
+#include "QuestSync.h"
+#include "MainMenuMultiplayer.h"
 #include "GameFrameHook.h"
 #include "WindowFocusPolicy.h"
 #define WIN32_LEAN_AND_MEAN
@@ -33,7 +36,8 @@ namespace
         if (!g_correctingPose)
         {
             g_correctingPose = true;
-            const auto authoritative = RemotePlayerManager::PrepareRenderMatrix(reinterpret_cast<uintptr_t>(rendering));
+            auto authoritative = RemotePlayerManager::PrepareRenderMatrix(reinterpret_cast<uintptr_t>(rendering));
+            if (!authoritative) authoritative = WorldActorSync::PrepareRenderMatrix(reinterpret_cast<uintptr_t>(rendering));
             g_correctingPose = false;
             if (authoritative) matrix = reinterpret_cast<const void*>(authoritative);
         }
@@ -45,9 +49,14 @@ namespace
     HWND g_gameWindow = nullptr;
     WNDPROC g_originalWndProc = nullptr;
     std::recursive_mutex g_renderMutex;
+    std::atomic<unsigned> g_keyboardMessages{0}, g_mouseMessages{0};
 
     LRESULT CALLBACK HookedWndProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
+        // Count delivery only; leave keyboard/mouse messages untouched. These
+        // distinguish lost OS input from a stalled simulation in user logs.
+        if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) ++g_keyboardMessages;
+        if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN) ++g_mouseMessages;
         if (WindowFocusPolicy::IsAutomaticDeactivation(message, wParam))
         {
             ClipCursor(nullptr);
@@ -100,6 +109,9 @@ namespace
         RemotePlayerManager::Update();
         const auto afterRemote = FrameClock::now();
         RemotePlayerManager::PumpGameThread();
+        WorldActorSync::Pump();
+        QuestSync::Pump();
+        MainMenuMultiplayer::CapturePlayerLabels();
         const auto afterPump = FrameClock::now();
 
         if (!foreground) ClipCursor(nullptr);
@@ -124,6 +136,10 @@ namespace
             Logger::WriteFormat(Logger::Level::Debug,
                 "Mod stage averages tracker=%.3fms snapshot=%.3fms remote=%.3fms spawn/visual/motion=%.3fms",
                 trackerMs / measuredFrames, snapshotMs / measuredFrames, remoteMs / measuredFrames, pumpMs / measuredFrames);
+            Logger::WriteFormat(Logger::Level::Debug,
+                "Input delivery keys=%u clicks=%u windowEnabled=%u foreground=%u",
+                g_keyboardMessages.exchange(0), g_mouseMessages.exchange(0),
+                IsWindowEnabled(g_gameWindow) ? 1u : 0u, foreground ? 1u : 0u);
             trackerMs = snapshotMs = remoteMs = pumpMs = 0;
             totalWorkMs = peakWorkMs = 0; measuredFrames = 0; lastReport = workEnd;
         }

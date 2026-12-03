@@ -70,7 +70,7 @@ The host remains inside DINPUT8.dll, not a separate server executable. Protocol 
 - Missing assets/mod differences and dynamically registered asset keys across distinct saves.
 - Live armor swaps may rebuild the render tree and interrupt an active animation; no animation playhead/late-join timeline synchronization is implemented.
 - Combat outcomes, health/damage, equipment gameplay effects, inventories, quests, AI, interactions and world authority are not fully replicated.
-- Safe native actor destruction on disconnect is not mapped/implemented. Stopped proxies can remain game-managed until the world unloads. Reconnect and area-transition behavior need further work.
+- Disconnect/loading now schedules deferred native destruction through F32170; its queue ABI is emulation-tested. Live reconnect and area-transition behavior still needs testing. See research/WORLD_LIFECYCLE_SYNC.md.
 - The build does not manufacture extra engine Player_Manager contexts. It uses the verified actor-spawn stage and destination-owned proxy records.
 
 ## Two-instance validation when testing the candidate

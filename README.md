@@ -1,4 +1,4 @@
-# AmalurCoop
+# Amalur Together
 
 <p align="center">
   <img src="AmalurCoop-Thumbnail.jpg" alt="AmalurCoop" width="100%">

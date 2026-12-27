@@ -60,4 +60,6 @@ When reporting a bug, describe what happened and include the latest `AmalurCoop-
 
 AmalurCoop is an unofficial fan project. It is not affiliated with or endorsed by THQ Nordic or the original developers. No game files are included.
 
+**AI Disclosure:** No AI was used to write, generate, or develop the mod's source code. All programming and development were done manually.
+
 Released under the MIT License.

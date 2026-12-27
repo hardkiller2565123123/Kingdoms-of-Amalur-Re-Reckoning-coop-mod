@@ -49,7 +49,6 @@ The following systems are still under development:
 ## Building and Playing
 
 1. Open `AmalurCoop/AmalurCoop.sln` in Visual Studio with the MSVC v145 toolset installed.
-2. Select the Win32 platform.
 3. Build the Release configuration.
 4. Copy `AmalurCoop/build/Release/DINPUT8.dll` beside the game executable.
 5. Launch the game and select Multiplayer from the main menu.

@@ -1,6 +1,7 @@
 import pefile,capstone,json,struct
 from pathlib import Path
-p=pefile.PE(r'D:\SteamLibrary\steamapps\common\Kingdoms of Amalur Re-Reckoning\koa.exe');base=0x400000
+import os; KOA_EXE = os.environ.get('KOA_EXE', 'koa.exe')
+p=pefile.PE(KOA_EXE);base=0x400000
 c=capstone.Cs(capstone.CS_ARCH_X86,capstone.CS_MODE_32);c.detail=True
 vt={int(r['vtable'],16):r for r in json.load(open(Path(__file__).with_name('component_vtables.json'))) if 'Blueprint' not in r['name']}
 def instructions(a,size=0x800):

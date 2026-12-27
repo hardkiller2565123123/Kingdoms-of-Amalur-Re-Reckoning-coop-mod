@@ -1,5 +1,9 @@
+#include "../src/world/QuestFollow.h"
 // Exercise the actual UDP implementation; only game services are replaced.
-#include "../NetworkManager.cpp"
+#include "../src/network/NetworkManager.cpp"
+#include <random>
+#include <functional>
+#include <iostream>
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -31,6 +35,7 @@ namespace PositionTracker
     bool fixtureHasPosition = false;
     bool HasPosition() { return fixtureHasPosition; }
     Vec3 GetPosition() { return {}; }
+    Vec3 GetPosition(std::int64_t& capturedUs) { capturedUs = MotionBuffer::Now(); return {}; }
 }
 namespace EngineRuntime
 {
@@ -80,8 +85,89 @@ Packet ClientPacket(PacketType type, const PeerState& peer, std::uint32_t sequen
     p.ConnectionId = peer.ConnectionId; p.Sequence = sequence; return p;
 }
 
+void QuestFollowTests()
+{
+    using namespace AmalurNet; using Kind = QuestStep::Kind;
+    QuestJournal host, mine; QuestStep step{}; QuestFollower f;
+    host.Records = {{1,1,10},{2,1,20},{3,1,30},{4,2,40}};
+    mine.Records = {{1,1,10},{2,1,99},{3,1,30},{4,2,40}};      // quest 2 differs from the beginning
+    assert(!f.Next(host, mine, step));
+    host.Records[0].Stage = 15; host.Records[1].Stage = 25;
+    assert(f.Next(host, mine, step) && step.What == Kind::Stage && step.Key == 1 && step.Stage == 15);
+    mine.Records[0].Stage = 15; assert(!f.Next(host, mine, step)); // quest 2 is never touched
+    host.Records[2] = {3,2,35};                                    // finished: final stage first
+    assert(f.Next(host, mine, step) && step.What == Kind::Stage && step.Key == 3 && step.Stage == 35);
+    mine.Records[2].Stage = 35;
+    assert(f.Next(host, mine, step) && step.What == Kind::Complete && step.Key == 3);
+    mine.Records[2].State = 2; assert(!f.Next(host, mine, step));
+    host.Records.push_back({5,1,7});                               // new quest
+    assert(f.Next(host, mine, step) && step.What == Kind::Start && step.Key == 5);
+    mine.Records.push_back({5,1,0});
+    assert(f.Next(host, mine, step) && step.What == Kind::Stage && step.Key == 5 && step.Stage == 7);
+    mine.Records[4].Stage = 7; assert(!f.Next(host, mine, step));
+    mine.Records[0].Stage = 18; assert(!f.Next(host, mine, step)); // joiner is ahead: leave it alone
+    host.Records[0].Stage = 16; assert(!f.Next(host, mine, step));
+    host.Records.push_back({6,1,3}); unsigned tries = 0;           // a start that never works is given up
+    while (f.Next(host, mine, step)) { assert(step.Key == 6); ++tries; }
+    assert(tries == 5);
+    QuestFollower fresh; QuestJournal more = host; more.Records.push_back({8,1,1});
+    assert(!fresh.Next(more, mine, step));                         // differences at join are not changes
+    mine.Records[0].Stage = -1; QuestFollower unknown; host.Records = {{1,1,-1}}; mine.Records = {{1,1,-1}};
+    assert(!unknown.Next(host, mine, step)); host.Records[0].Stage = 5; assert(!unknown.Next(host, mine, step));
+}
+// A body with one model (0: empty place, negative: hidden) in each place.
+std::vector<std::uint8_t> Body(const std::vector<int>& places, std::uint32_t material = 0)
+{
+    using namespace CharacterVisualArchive;
+    std::vector<std::uint8_t> out;
+    const auto root = Begin(out, CharacterVisualRuntime::RenderingTag, 0);
+    out.push_back(0); Write32(out, 1); Write32(out, 5); Write32(out, 6);
+    const auto part = [&](auto&& self, int key, const std::vector<int>& children) -> void
+    {
+        const auto reference = Begin(out, ActorReferenceTag, 0);
+        out.push_back(key != 0);
+        if (key)
+        {
+            Write32(out, std::abs(key)); const auto actor = Begin(out, ActorTag, 3);
+            const auto at = out.size(); out.resize(at + 114); const float one = 1;
+            std::memcpy(out.data() + at + 12, &one, 4); std::memcpy(out.data() + at + 57, &one, 4);
+            if (key < 0) out[at + 106] = 4;
+            Write32(out, static_cast<std::uint32_t>(children.size()));
+            for (const int child : children) self(self, child, {});
+            End(out, actor);
+        }
+        End(out, reference);
+    };
+    part(part, 99, places);
+    End(out, root);
+    Write32(out, MaterialTag); for (int i = 0; i < 13; ++i) Write32(out, material);
+    return out;
+}
+void PartMoveTests()
+{
+    using namespace CharacterVisualArchive;
+    const auto plan = [](const std::vector<int>& a, const std::vector<int>& b, std::vector<int>& from)
+    {
+        Part shown, wanted; std::vector<std::uint8_t> clean;
+        assert(Normalize(Body(a), CharacterVisualRuntime::RenderingTag, false, clean) && clean == Body(a));
+        assert(ReadParts(Body(a), shown) && ReadParts(Body(b), wanted));
+        for (std::size_t i = 0; i < b.size(); ++i) assert(wanted.Children[i].Hidden == (b[i] < 0));
+        return PlanMoves(shown, wanted, from);
+    };
+    std::vector<int> from;
+    assert(plan({1,2,3,0}, {1,2,3,0}, from) && from == (std::vector<int>{0,1,2,-1}));
+    assert(plan({1,2,3,0}, {1,0,3,2}, from) && from == (std::vector<int>{0,-1,2,1}));   // back to hand
+    assert(plan({1,2,3,0}, {1,3,2,0}, from) && from == (std::vector<int>{0,2,1,-1}));   // two weapons trade places
+    assert(plan({1,-2,0}, {1,0,2}, from) && from == (std::vector<int>{0,-1,1}));        // shown while moving
+    assert(plan({7,7,0}, {0,7,7}, from) && from == (std::vector<int>{-1,1,0}));         // a pair of equal models
+    assert(!plan({1,2,0}, {1,3,0}, from) && !plan({1,2,0}, {1,2,3}, from) &&
+        !plan({1,2,3}, {1,2,0}, from) && !plan({1,2}, {1,2,0}, from));                  // other clothes
+    assert(SameOutfit(Body({1,2,0}), Body({1,0,2})) && !SameOutfit(Body({1,2,0}), Body({1,2,0}, 3)));
+}
 int main()
 {
+    QuestFollowTests();
+    PartMoveTests();
     using namespace CharacterVisualArchive;
     std::vector<std::uint8_t> normalized;
     auto archive = MakeArchive(true, 2);
@@ -336,6 +422,13 @@ int main()
     std::memcpy(trackPacket.VisualData, &trackAnimation, sizeof(trackAnimation));
     assert(!AmalurNet::ValidAnimation(trackPacket));
     trackAnimation.PlaybackStarted = 0; trackAnimation.SelectedVariants = 1;
+    // "Layer ended" is an event for overlay tracks only.
+    const auto validStop = [&](std::uint8_t stopped, std::uint8_t started, std::uint8_t track) {
+        auto stop = trackAnimation; stop.Stopped = stopped; stop.PlaybackStarted = started; stop.Track = track;
+        auto packet = motion; std::memcpy(packet.VisualData, &stop, sizeof(stop));
+        return AmalurNet::ValidAnimation(packet);
+    };
+    assert(validStop(1, 0, 7) && !validStop(1, 0, 0) && !validStop(1, 1, 7) && !validStop(2, 0, 7));
     trackAnimation.Track = 8;
     std::memcpy(trackPacket.VisualData, &trackAnimation, sizeof(trackAnimation));
     assert(!AmalurNet::ValidAnimation(trackPacket));
@@ -395,12 +488,12 @@ int main()
     assert(g_worldOutgoing.size() == 1 && g_worldOutgoing[0].EntityKey == 20);
     observations.clear();
     for (unsigned i = 1; i <= 300; ++i) observations.push_back({spaceKey, i, {1, 2, 3}});
-    NetworkManager::PublishWorldActors(observations); assert(g_worldOutgoing.size() == 128);
+    NetworkManager::PublishWorldActors(observations); assert(g_worldOutgoing.size() == 240);
     g_worldCapturedAt = NowMs() - 1501;
     NetworkManager::Update();
     assert(g_worldOutgoing.empty() && g_worldLastSent.empty());
     NetworkManager::PublishWorldActors(observations);
-    assert(g_worldOutgoing.size() == 128);
+    assert(g_worldOutgoing.size() == 240);
     g_motionRetries.push_back({outbound, 0, 2});
     const auto previousJoin = NetworkManager::GetJoinGeneration();
     assert(NetworkManager::Join("127.0.0.1", 42001));
@@ -433,16 +526,35 @@ int main()
     invalidHealth.ParameterA = -1; assert(!AmalurNet::ValidWorldActor(invalidHealth));
     invalidHealth.ParameterA = 0; invalidHealth.ParameterB = 0; assert(!AmalurNet::ValidWorldActor(invalidHealth));
     invalidHealth.FlagA = 2; assert(!AmalurNet::ValidWorldActor(invalidHealth));
-    world.Sequence = 14; world.ParameterA = 0; HandleClientPacket(world, a);
+    auto prop = world; prop.Sequence = 13; prop.SnapshotFlags = 1; prop.PlayerSetupValue = 123;
+    prop.FlagA = 0; prop.ParameterA = prop.ParameterB = 0;
+    HandleClientPacket(prop, a);
+    const auto& receivedProp = g_hostWorldActors.at(prop.MotionHash);
+    assert(receivedProp.NamedRuntimeActor && receivedProp.RuntimeRigKey == 123 && receivedProp.MaxHealth == 0);
+    prop.PlayerSetupValue = 0; assert(!AmalurNet::ValidWorldActor(prop));
+    // A type key marks one spawned instance; it needs the runtime flag and vitals.
+    auto instance = world; instance.SnapshotFlags = 3; instance.PlayerSetupValue = 123; instance.SnapshotRevision = 777;
+    assert(AmalurNet::ValidWorldActor(instance));
+    instance.SnapshotRevision = 0; assert(!AmalurNet::ValidWorldActor(instance));
+    instance.SnapshotRevision = 777; instance.SnapshotFlags = 4; assert(!AmalurNet::ValidWorldActor(instance));
+    instance.SnapshotFlags = 0; instance.PlayerSetupValue = 0; assert(!AmalurNet::ValidWorldActor(instance));
+    instance.SnapshotFlags = 1; instance.PlayerSetupValue = 123;
+    instance.FlagA = 0; instance.ParameterA = instance.ParameterB = 0; assert(!AmalurNet::ValidWorldActor(instance));
+    auto gateway = world; gateway.Sequence = 14; gateway.MotionReserved[0] = 2;
+    HandleClientPacket(gateway, a); assert(g_hostWorldActors.at(gateway.MotionHash).Gateway == AmalurNet::GatewayState::Open);
+    gateway.MotionReserved[0] = 3; assert(!AmalurNet::ValidWorldActor(gateway));
+    gateway.MotionReserved[0] = 2; gateway.SnapshotFlags = 1; gateway.PlayerSetupValue = 123;
+    assert(!AmalurNet::ValidWorldActor(gateway));
+    world.Sequence = 15; world.ParameterA = 0; HandleClientPacket(world, a);
     assert(g_hostWorldActors.begin()->second.Health == 0 && g_hostWorldActors.begin()->second.MaxHealth == 100);
-    world.Sequence = 15; world.Reserved = 1;
+    world.Sequence = 16; world.Reserved = 1;
     world.Rotation[0] = 0; world.Rotation[1] = 0; world.Rotation[2] = 0; world.Rotation[3] = 1;
     HandleClientPacket(world, a); assert(g_hostWorldActors.begin()->second.HasRotation);
     world.Rotation[3] = 0; assert(!AmalurNet::ValidWorldActor(world));
     world.Rotation[3] = std::numeric_limits<float>::infinity(); assert(!AmalurNet::ValidWorldActor(world));
     world.Rotation[3] = 1; world.Reserved = 2; assert(!AmalurNet::ValidWorldActor(world));
     assert(NetworkManager::GetHostWorldActors().size() == 1);
-    world.Reserved = 1; world.Sequence = 16;
+    world.Reserved = 1; world.Sequence = 17;
     AmalurNet::WorldMotionState worldMotion{};
     worldMotion.Count = 1;
     auto& npcTrack = worldMotion.Tracks[0];
@@ -467,6 +579,15 @@ int main()
     worldMotion.Count = 1; worldMotion.Tracks[0].Animation.Weights[0] = std::numeric_limits<float>::quiet_NaN();
     std::memcpy(badMotion.VisualData, &worldMotion, sizeof(worldMotion));
     assert(!AmalurNet::ValidWorldActor(badMotion));
+    auto factions = badMotion; factions.VisualBytes = 0; factions.RosterIds[15] = 0;
+    if (AmalurNet::ValidWorldActor(factions))
+    {
+        factions.RosterIds[0] = 5; factions.RosterIds[1] = 6; factions.RosterIds[15] = 3;
+        assert(AmalurNet::ValidWorldActor(factions));
+        factions.RosterIds[1] = 0; assert(!AmalurNet::ValidWorldActor(factions));
+        factions.RosterIds[1] = 6; factions.RosterIds[15] = 16; assert(!AmalurNet::ValidWorldActor(factions));
+    }
+    else assert(false);
     std::vector<NetworkManager::WorldActorObservation> heldWorld = NetworkManager::GetHostWorldActors();
     std::promise<void> worldLocked, releaseWorldLock;
     auto releaseWorldFuture = releaseWorldLock.get_future();
@@ -505,16 +626,16 @@ int main()
     auto malformedRoster = worldRoster; malformedRoster.Sequence = 24;
     malformedRoster.VisualBytes = 3; assert(!AmalurNet::ValidWorldRoster(malformedRoster));
     HandleClientPacket(malformedRoster, a); assert(g_worldRosterSequence == 23);
-    malformedRoster.VisualBytes = 516; assert(!AmalurNet::ValidWorldRoster(malformedRoster));
+    malformedRoster.VisualBytes = 964; assert(!AmalurNet::ValidWorldRoster(malformedRoster));
     malformedRoster.VisualBytes = 8;
     std::memcpy(malformedRoster.VisualData + 4, &world.MotionHash, 4);
     assert(!AmalurNet::ValidWorldRoster(malformedRoster)); // duplicate stable key
     malformedRoster.VisualBytes = 4; std::memset(malformedRoster.VisualData, 0, 4);
     assert(!AmalurNet::ValidWorldRoster(malformedRoster));
     // Max-size roster and serial wrap, including an older pre-wrap replay.
-    for (std::uint32_t i = 0; i < 128; ++i)
+    for (std::uint32_t i = 0; i < 240; ++i)
     { const auto key = i + 1; std::memcpy(malformedRoster.VisualData + i * 4, &key, 4); }
-    malformedRoster.VisualBytes = 512; assert(AmalurNet::ValidWorldRoster(malformedRoster));
+    malformedRoster.VisualBytes = 960; assert(AmalurNet::ValidWorldRoster(malformedRoster));
     g_worldRosterSequence = UINT32_MAX; worldRoster.Sequence = 0;
     HandleClientPacket(worldRoster, a); assert(g_worldRosterSequence == 0);
     worldRoster.Sequence = UINT32_MAX; worldRoster.VisualBytes = 0;
@@ -549,6 +670,20 @@ int main()
     p.Type = PacketType::Transform; p.PlayerId = 3; p.SessionId = 55; p.ConnectionId = g_connectionId;
     HandleClientPacket(p, a); assert(!FindPeer(3));
 
+    // Player damage is a running total on the host's own position packets.
+    {
+        auto hit = p; hit.PlayerId = 1; hit.Sequence = FindPeer(1)->LastSequence + 1;
+        hit.DefinitionHandle = FindPeer(1)->Snapshot.SpaceKey;
+        const auto send = [&](std::uint32_t total) { hit.PlayerSetupValue = total; HandleClientPacket(hit, a); ++hit.Sequence; };
+        send(0); assert(NetworkManager::TakePlayerDamage() == 0);
+        send(7); send(7); assert(NetworkManager::TakePlayerDamage() == 7);
+        send(7); assert(NetworkManager::TakePlayerDamage() == 0);  // repeated, not new
+        send(0); send(12); assert(NetworkManager::TakePlayerDamage() == 5); // packet without a total
+        ResetWorldRoster(); send(12); assert(NetworkManager::TakePlayerDamage() == 0); // area change
+        --hit.Sequence; --hit.Sequence; send(90); assert(NetworkManager::TakePlayerDamage() == 0); // stale
+        NetworkManager::AddPlayerDamage(1, 9); assert(FindPeer(1)->DamageTotal == 0); // host only
+    }
+
     // Real loopback UDP: host receives a hello and emits a matching welcome.
     NetworkManager::Disconnect(); assert(NetworkManager::Host(0));
     sockaddr_in bound{}; int size = sizeof(bound);
@@ -562,9 +697,154 @@ int main()
         reinterpret_cast<const sockaddr*>(&bound), sizeof(bound)) == sizeof(hello));
     NetworkManager::Update();
     Packet reply{};
-    assert(recv(client, reinterpret_cast<char*>(&reply), sizeof(reply), 0) == sizeof(reply));
+    std::uint8_t welcomeWire[sizeof(Packet)]; const int welcomeSize = recv(client, reinterpret_cast<char*>(welcomeWire), sizeof(welcomeWire), 0);
+    assert(welcomeSize > 0 && welcomeSize < 200 && AmalurNet::UnpackFromWire(welcomeWire, static_cast<std::size_t>(welcomeSize), reply));
     assert(reply.Type == PacketType::Welcome && reply.PlayerId == 2 && reply.ConnectionId == 456 && reply.SessionId);
-    closesocket(client); NetworkManager::Shutdown();
+    {
+        auto& peer = *FindPeer(2); const auto vitals = peer.Snapshot.Vitals;
+        peer.Snapshot.Vitals.Health = 10; peer.Snapshot.Vitals.MaxHealth = 56;
+        NetworkManager::AddPlayerDamage(2, 4); NetworkManager::AddPlayerDamage(2, 3); assert(peer.DamageTotal == 7);
+        peer.Snapshot.Vitals.Health = 0; NetworkManager::AddPlayerDamage(2, 5); assert(peer.DamageTotal == 7);
+        peer.Snapshot.Vitals = vitals; assert(NetworkManager::TakePlayerDamage() == 0);
+    }
+    // World actions: refused silently until they make sense, then applied once.
+    {
+        auto& actor = *FindPeer(2);
+        const auto sender = actor.Address;
+        auto action = ClientPacket(PacketType::WorldAction, actor, 50);
+        action.DefinitionHandle = 456; action.MotionHash = 99; action.PacketSequence = 1;
+        action.FlagA = 1; action.ParameterA = 25;
+        std::vector<NetworkManager::WorldAction> ready;
+        g_localSnapshot.SpaceKey = 456;
+        HandleHostPacket(action, sender); NetworkManager::PopWorldActions(ready); assert(ready.empty()); // no snapshot yet
+        actor.HasSnapshot = true; actor.Snapshot.SpaceKey = 456; actor.Snapshot.DefinitionHandle = 1;
+        auto stranger = sender; stranger.sin_port ^= 1;
+        HandleHostPacket(action, stranger); NetworkManager::PopWorldActions(ready); assert(ready.empty());
+        action.Sequence = 51; HandleHostPacket(action, sender);
+        action.Sequence = 52; HandleHostPacket(action, sender); // resend
+        NetworkManager::PopWorldActions(ready);
+        assert(ready.size() == 1 && ready[0].EntityKey == 99 && ready[0].Amount == 25 && !ready[0].Flag && ready[0].PlayerId == 2);
+        action.Sequence = 53; HandleHostPacket(action, sender); NetworkManager::PopWorldActions(ready); assert(ready.empty());
+        const auto refused = [&](auto change) {
+            auto bad = action; ++action.Sequence; bad.Sequence = action.Sequence; bad.PacketSequence = 100 + action.Sequence;
+            change(bad); HandleHostPacket(bad, sender); NetworkManager::PopWorldActions(ready); return ready.empty();
+        };
+        assert(refused([](Packet& v) { v.DefinitionHandle = 457; }));
+        assert(refused([](Packet& v) { v.ParameterA = 0; }));
+        assert(refused([](Packet& v) { v.ParameterA = -5; }));
+        assert(refused([](Packet& v) { v.FlagA = 3; }));
+        assert(refused([](Packet& v) { v.PacketSequence = 0; }));
+        assert(refused([](Packet& v) { v.Reserved = 2; }));
+        assert(!refused([](Packet&) {}));
+        g_localSnapshot.SpaceKey = 0;
+    }
+    closesocket(client);
+
+    // Wire form: every packet survives the trip, damaged data never passes as one.
+    {
+        std::mt19937 random(5); std::size_t smallest = sizeof(Packet);
+        for (unsigned round = 0; round < 20000; ++round)
+        {
+            Packet in{}; auto* bytes = reinterpret_cast<std::uint8_t*>(&in);
+            const unsigned filled = random() % 101;
+            for (std::size_t i = 8; i < sizeof(in); ++i) if (round && random() % 100 < filled) bytes[i] = static_cast<std::uint8_t>(random());
+            std::uint8_t wire[sizeof(Packet)]; const auto size = AmalurNet::PackForWire(in, wire);
+            Packet out{}; std::memset(&out, 0xCC, sizeof(out));
+            assert(size <= sizeof(Packet) && AmalurNet::UnpackFromWire(wire, size, out) && !std::memcmp(&in, &out, sizeof(in)));
+            smallest = (std::min)(smallest, size);
+            if (size < sizeof(Packet))
+            {
+                assert(!AmalurNet::UnpackFromWire(wire, size - 1, out)); // cut short
+                for (auto& byte : wire) if (random() % 8 == 0) byte = static_cast<std::uint8_t>(random());
+                struct { Packet value; std::uint8_t guard[64]; } safe; std::memset(&safe, 0x5A, sizeof(safe));
+                AmalurNet::UnpackFromWire(wire, 8 + random() % (sizeof(wire) - 8), safe.value);
+                for (const auto byte : safe.guard) assert(byte == 0x5A); // never writes past the packet
+            }
+        }
+        std::cout << "PASS: wire packing, 20000 packets, empty packet " << smallest << " bytes" << std::endl;
+    }
+
+    // Finding a host. A plain socket plays the host on every local address.
+    {
+        NetworkManager::Disconnect();
+        const SOCKET fake = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        sockaddr_in any{}; any.sin_family = AF_INET; any.sin_addr.s_addr = htonl(INADDR_ANY);
+        assert(bind(fake, reinterpret_cast<sockaddr*>(&any), sizeof(any)) == 0);
+        int size = sizeof(any); getsockname(fake, reinterpret_cast<sockaddr*>(&any), &size);
+        const auto port = ntohs(any.sin_port);
+        u_long nonBlocking = 1; ioctlsocket(fake, FIONBIO, &nonBlocking);
+        std::set<std::uint32_t> searched; unsigned hellos = 0; sockaddr_in asked{};
+        const auto pump = [&](unsigned ms, const std::function<void(const Packet&, const sockaddr_in&)>& handle)
+        {
+            const auto end = GetTickCount64() + ms;
+            while (GetTickCount64() < end)
+            {
+                NetworkManager::Update();
+                Packet in{}; sockaddr_in from{}; int length = sizeof(from);
+                std::uint8_t wire[sizeof(Packet)]; int got = 0;
+                while ((got = recvfrom(fake, reinterpret_cast<char*>(wire), sizeof(wire), 0, reinterpret_cast<sockaddr*>(&from), &length)) > 0)
+                {
+                    assert(AmalurNet::UnpackFromWire(wire, static_cast<std::size_t>(got), in));
+                    if (in.Type == PacketType::DiscoveryRequest) { searched.insert(from.sin_addr.s_addr); asked = from; }
+                    if (in.Type == PacketType::Hello) ++hellos;
+                    handle(in, from); length = sizeof(from);
+                }
+                Sleep(5);
+            }
+        };
+        const auto answer = [&](const sockaddr_in& to, int players, std::uint16_t version)
+        {
+            Packet out{}; out.MagicValue = AmalurNet::Magic; out.Version = version; out.Type = PacketType::DiscoveryResponse;
+            out.ParameterA = players; out.ParameterB = 4; out.SenderTick = port;
+            sendto(fake, reinterpret_cast<const char*>(&out), sizeof(out), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+        };
+        assert(NetworkManager::Join("auto", port));
+        pump(300, [](const Packet&, const sockaddr_in&) {});
+        std::set<std::uint32_t> expected; // every adapter's own address must have asked
+        for (const auto& target : BuildDiscoveryTargets(port)) expected.insert(target.sin_addr.s_addr);
+        assert(expected.size() >= 2 && hellos == 0); // nobody answered: nothing joined
+        std::cout << "search reached the host from " << searched.size() << " local addresses, " << expected.size() << " targets" << std::endl;
+        for (const auto address : searched) { char text[32]{}; inet_ntop(AF_INET, &address, text, sizeof(text)); std::cout << "  asked from " << text << std::endl; }
+        assert(searched.size() + 2 >= expected.size()); // 255.255.255.255 and the second loopback address repeat one
+
+        answer(asked, 4, AmalurNet::ProtocolVersion);
+        pump(50, [](const Packet&, const sockaddr_in&) {});
+        assert(NetworkManager::GetStatusText() == "That game is full" && hellos == 0);
+        answer(asked, 1, AmalurNet::ProtocolVersion + 1);
+        pump(50, [](const Packet&, const sockaddr_in&) {});
+        assert(NetworkManager::GetStatusText() == "Host uses a different mod version" && hellos == 0);
+
+        // Answers over every route at once: exactly one address is joined.
+        std::set<std::uint32_t> joinedAt; bool welcomed = false;
+        pump(1500, [&](const Packet& in, const sockaddr_in& from)
+        {
+            if (in.Type == PacketType::DiscoveryRequest) answer(from, 1, AmalurNet::ProtocolVersion);
+            if (in.Type != PacketType::Hello) return;
+            joinedAt.insert(from.sin_addr.s_addr);
+            Packet out{}; out.MagicValue = AmalurNet::Magic; out.Version = AmalurNet::ProtocolVersion; out.Type = PacketType::Welcome;
+            out.PlayerId = 2; out.SessionId = 77; out.ConnectionId = in.ConnectionId;
+            sendto(fake, reinterpret_cast<const char*>(&out), sizeof(out), 0, reinterpret_cast<const sockaddr*>(&from), sizeof(from)); welcomed = true;
+        });
+        assert(welcomed && joinedAt.size() == 1 && hellos == 1 && NetworkManager::GetLocalPlayerId() == 2);
+
+        // The real host explains a refusal to other versions, and never shares its port.
+        NetworkManager::Disconnect(); assert(NetworkManager::Host(0));
+        const auto hostPort = g_localBoundPort;
+        sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = htons(hostPort); to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        Packet old{}; old.MagicValue = AmalurNet::Magic; old.Version = AmalurNet::ProtocolVersion - 1; old.Type = PacketType::Hello;
+        sendto(fake, reinterpret_cast<const char*>(&old), sizeof(old), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+        bool told = false;
+        pump(100, [&](const Packet& in, const sockaddr_in&) { told |= in.Type == PacketType::DiscoveryResponse && in.Version == AmalurNet::ProtocolVersion; });
+        assert(told && g_peers.empty());
+        closesocket(fake);
+        const SOCKET busy = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP); any = {}; any.sin_family = AF_INET;
+        assert(bind(busy, reinterpret_cast<sockaddr*>(&any), sizeof(any)) == 0);
+        size = sizeof(any); getsockname(busy, reinterpret_cast<sockaddr*>(&any), &size);
+        assert(!NetworkManager::Host(ntohs(any.sin_port)) && NetworkManager::GetMode() == NetworkManager::Mode::Offline);
+        closesocket(busy);
+        std::cout << "PASS: search on every adapter, single join, full/version answers, exclusive host port\n";
+    }
+    NetworkManager::Shutdown();
     puts("PASS: production UDP handshake, endpoint/session checks, roster recovery, sequencing, visual transfer, archive validation");
     return 0;
 }

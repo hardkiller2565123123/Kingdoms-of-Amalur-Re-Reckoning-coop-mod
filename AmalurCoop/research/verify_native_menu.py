@@ -4,7 +4,7 @@ import sys,struct,re
 
 from lupa.lua51 import LuaRuntime
 r=Path(__file__).resolve().parents[1]
-source=(r/'MainMenuScript.h').read_text().split('R"AmalurLua(',1)[1].split(')AmalurLua"',1)[0]
+source=(r/'src/menu/MainMenuScript.h').read_text().split('R"AmalurLua(',1)[1].split(')AmalurLua"',1)[0]
 lua=LuaRuntime(unpack_returned_tuples=True)
 lua.execute('''
 commands = {}; updates = 0; changed = {}; current_status = "Offline"; save_opens = 0; closes = 0
@@ -59,7 +59,7 @@ for x in b:h=((h^x)*16777619)&0xffffffff
 profiles = {(56302,0x1898df81):(713,304,8013,66), (56770,0x83744cb7):(719,307,8125,67), (20679,0x40d16750):(108,60,1777,15), (20671,0x8b74cbb3):(108,60,1777,15)}
 nc,nk,kend,nchildren = profiles[(len(b),h)]
 if len(b) in (20671,20679):
- source=(r/'MainMenuScript.h').read_text().split('R"AmalurHud(',1)[1].split(')AmalurHud"',1)[0]
+ source=(r/'src/menu/MainMenuScript.h').read_text().split('R"AmalurHud(',1)[1].split(')AmalurHud"',1)[0]
 ret = 271 + (nc-1)*4
 kstart = ret+8
 be=lambda v:struct.pack('>I',v)

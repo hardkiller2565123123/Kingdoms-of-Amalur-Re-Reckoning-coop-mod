@@ -4,7 +4,8 @@ from pathlib import Path
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
 from unicorn.x86_const import *
 import pefile
-p=pefile.PE(r'D:\SteamLibrary\steamapps\common\Kingdoms of Amalur Re-Reckoning\koa.exe')
+import os; KOA_EXE = os.environ.get('KOA_EXE', 'koa.exe')
+p=pefile.PE(KOA_EXE)
 u=Uc(UC_ARCH_X86, UC_MODE_32)
 u.mem_map(0x400000,0x2000000); u.mem_write(0x400000,p.get_memory_mapped_image())
 u.mem_map(0x4000000,0x400000)

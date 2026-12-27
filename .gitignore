@@ -1,7 +1,10 @@
 # Visual Studio
 .vs/
+.vscode/
+.idea/
 *.user
 *.suo
+*.userosscache
 *.VC.db
 *.VC.opendb
 ipch/
@@ -12,24 +15,40 @@ Release/
 x64/
 x86/
 build/
+intermediate/
 [Bb]in/
 [Oo]bj/
 *.obj
+*.pch
 *.iobj
 *.ipdb
 *.pdb
 *.ilk
 *.exp
+*.lib
+*.dll
+*.exe
 *.recipe
 *.tlog
 *.lastbuildstate
+__pycache__/
 
-# Runtime output
-*.dll
-*.exe
+# Downloaded by setup_dependencies.ps1
+third_party/
+
+# Runtime output, settings and saves
 *.log
+*.dmp
 *.ini
+*.sav
+*.bak
 
-# OS/editor
+# Kept on this PC only
+test-backups/
+trailer/
+*.zip
+*.rar
+
+# OS
 Thumbs.db
 .DS_Store

@@ -1,10 +1,11 @@
+import os; KOA_EXE = os.environ.get('KOA_EXE', 'koa.exe')
 """Execute mapped visibility and animation activation instructions without launching the game."""
 import struct, hashlib
 from pathlib import Path
 import pefile
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
 from unicorn.x86_const import UC_X86_REG_ESP, UC_X86_REG_ECX, UC_X86_REG_EAX, UC_X86_REG_EIP, UC_X86_REG_ESI
-exe=Path(r'D:/SteamLibrary/steamapps/common/Kingdoms of Amalur Re-Reckoning/koa.exe')
+exe=Path(KOA_EXE)
 assert hashlib.sha256(exe.read_bytes()).hexdigest()=='16a400f6e8fc10dbe446a9e57717de9fbe975ef17c004f4ca405e2e4e09cb314'
 u=Uc(UC_ARCH_X86,UC_MODE_32);u.mem_map(0x400000,0x2000000);u.mem_write(0x400000,pefile.PE(str(exe)).get_memory_mapped_image())
 u.mem_map(0x4000000,0x400000)

@@ -2,21 +2,29 @@
 Game services are fixture data. This does not launch koa.exe or verify gameplay.
 """
 from pathlib import Path
-import argparse, heapq, json, socket, subprocess, tempfile, threading, time
+import argparse, heapq, json, os, socket, subprocess, tempfile, threading, time
 
 args = argparse.ArgumentParser()
 args.add_argument('--impaired', action='store_true')
 args.add_argument('--abrupt', action='store_true')
+args.add_argument('--build-only', action='store_true')
+args.add_argument('--no-build', action='store_true', help='reuse the executable, so modes can run in parallel')
 options = args.parse_args()
 root = Path(__file__).resolve().parents[1]
 build = root / 'build/tests'
 build.mkdir(parents=True, exist_ok=True)
-vs = Path('C:/Program Files/Microsoft Visual Studio/18/Insiders/Common7/Tools/VsDevCmd.bat')
-compile_script = build / 'compile_process_tests.cmd'
-compile_script.write_text('@echo off\ncall "'+str(vs)+'" -arch=x86 -host_arch=x64 >nul\n'
-    'cl /nologo /std:c++20 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX ../../tests/NetworkProcessTests.cpp /Fe:NetworkProcessTests.exe\n')
-subprocess.run(['cmd', '/c', str(compile_script)], cwd=build, check=True,
-               creationflags=subprocess.CREATE_NO_WINDOW)
+if not options.no_build:
+    vswhere = Path(os.environ['ProgramFiles(x86)'])/'Microsoft Visual Studio/Installer/vswhere.exe'
+    installs = subprocess.run([str(vswhere), '-all', '-prerelease', '-products', '*', '-property', 'installationPath'],
+        capture_output=True, text=True, check=True).stdout.splitlines()
+    vcvars = [p for p in (Path(i)/'VC/Auxiliary/Build/vcvars32.bat' for i in installs) if p.exists()]
+    if not vcvars: raise RuntimeError('No MSVC x86 toolchain found')
+    compile_script = build / 'compile_process_tests.cmd'
+    compile_script.write_text('@echo off\ncall "'+str(vcvars[0])+'" >nul\n'
+        'cl /nologo /std:c++20 /EHsc /DWIN32_LEAN_AND_MEAN /DNOMINMAX /I../../src ../../tests/NetworkProcessTests.cpp /Fe:NetworkProcessTests.exe\n')
+    subprocess.run(['cmd', '/c', str(compile_script)], cwd=build, check=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+if options.build_only: raise SystemExit(0)
 run_dir = Path(tempfile.mkdtemp(prefix='amalur-process-test-'))
 print('Results:', run_dir, flush=True)
 host = subprocess.Popen([str(build/'NetworkProcessTests.exe'), 'host', str(run_dir)],

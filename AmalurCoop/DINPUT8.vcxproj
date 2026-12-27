@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -56,7 +56,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)third_party\minhook\include;$(ProjectDir)third_party\minhook\src;$(ProjectDir)third_party\minhook\src\hde;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;$(ProjectDir)third_party\minhook\include;$(ProjectDir)third_party\minhook\src;$(ProjectDir)third_party\minhook\src\hde;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -65,8 +65,8 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <ModuleDefinitionFile>$(ProjectDir)DINPUT8.def</ModuleDefinitionFile>
-      <AdditionalLibraryDirectories>$(ProjectDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalOptions>/PDBALTPATH:%25_PDB%25 %(AdditionalOptions)</AdditionalOptions>
+      <ModuleDefinitionFile>$(ProjectDir)src\proxy\DINPUT8.def</ModuleDefinitionFile>
       <AdditionalDependencies>d3d11.lib;dxgi.lib;Ws2_32.lib;Psapi.lib;Shell32.lib;User32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
@@ -80,7 +80,7 @@
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)third_party\minhook\include;$(ProjectDir)third_party\minhook\src;$(ProjectDir)third_party\minhook\src\hde;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;$(ProjectDir)third_party\minhook\include;$(ProjectDir)third_party\minhook\src;$(ProjectDir)third_party\minhook\src\hde;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -91,91 +91,88 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <EnableUAC>false</EnableUAC>
-      <ModuleDefinitionFile>$(ProjectDir)DINPUT8.def</ModuleDefinitionFile>
-      <AdditionalLibraryDirectories>$(ProjectDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalOptions>/PDBALTPATH:%25_PDB%25 %(AdditionalOptions)</AdditionalOptions>
+      <ModuleDefinitionFile>$(ProjectDir)src\proxy\DINPUT8.def</ModuleDefinitionFile>
       <AdditionalDependencies>d3d11.lib;dxgi.lib;Ws2_32.lib;Psapi.lib;Shell32.lib;User32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="AmalurCoop.cpp" />
-    <ClCompile Include="CombatScaler.cpp" />
-    <ClCompile Include="CommandConsole.cpp" />
-    <ClCompile Include="Config.cpp" />
-    <ClCompile Include="dllmain.cpp" />
-    <ClCompile Include="GameState.cpp" />
-    <ClCompile Include="EngineRuntime.cpp" />
-    <ClCompile Include="HookManager.cpp" />
-    <ClCompile Include="GameFrameHook.cpp" />
-    <ClCompile Include="LobbyManager.cpp" />
-    <ClCompile Include="MainMenuMultiplayer.cpp" />
-    <ClCompile Include="Logger.cpp" />
-    <ClCompile Include="MemoryScanner.cpp" />
-    <ClCompile Include="MotionReplication.cpp" />
-    <ClCompile Include="NetworkManager.cpp" />
-    <ClCompile Include="Paths.cpp" />
-    <ClCompile Include="PlayerContextRuntime.cpp" />
-    <ClCompile Include="PlayerAppearanceRuntime.cpp" />
-    <ClCompile Include="CharacterVisualRuntime.cpp" />
-    <ClCompile Include="PlayerLifecycleSync.cpp" />
-    <ClCompile Include="PlayerProxySpawner.cpp" />
-    <ClCompile Include="PositionTracker.cpp" />
-    <ClCompile Include="RemotePlayerManager.cpp" />
-    <ClCompile Include="RuntimeInspector.cpp" />
-    <ClCompile Include="WorldActorSync.cpp" />
-    <ClCompile Include="QuestSync.cpp" />
-    <ClCompile Include="ResearchLab.cpp" />
-    <ClCompile Include="DInputProxy.cpp" />
+    <ClCompile Include="src\core\AmalurCoop.cpp" />
+    <ClCompile Include="src\core\Config.cpp" />
+    <ClCompile Include="src\core\dllmain.cpp" />
+    <ClCompile Include="src\core\Logger.cpp" />
+    <ClCompile Include="src\core\Paths.cpp" />
+    <ClCompile Include="src\engine\EngineRuntime.cpp" />
+    <ClCompile Include="src\engine\GameFrameHook.cpp" />
+    <ClCompile Include="src\engine\HookManager.cpp" />
+    <ClCompile Include="src\menu\MainMenuMultiplayer.cpp" />
+    <ClCompile Include="src\menu\SessionFeatures.cpp" />
+    <ClCompile Include="src\network\LobbyManager.cpp" />
+    <ClCompile Include="src\network\NetworkManager.cpp" />
+    <ClCompile Include="src\player\PlayerAppearanceRuntime.cpp" />
+    <ClCompile Include="src\player\PlayerContextRuntime.cpp" />
+    <ClCompile Include="src\player\PlayerLifecycleSync.cpp" />
+    <ClCompile Include="src\player\PlayerProxySpawner.cpp" />
+    <ClCompile Include="src\player\PositionTracker.cpp" />
+    <ClCompile Include="src\player\RemotePlayerManager.cpp" />
+    <ClCompile Include="src\proxy\DInputProxy.cpp" />
+    <ClCompile Include="src\visual\CharacterVisualRuntime.cpp" />
+    <ClCompile Include="src\visual\MotionReplication.cpp" />
+    <ClCompile Include="src\world\QuestSync.cpp" />
+    <ClCompile Include="src\world\WorldActorSync.cpp" />
     <ClCompile Include="third_party\minhook\src\buffer.c" />
+    <ClCompile Include="third_party\minhook\src\hde\hde32.c" />
     <ClCompile Include="third_party\minhook\src\hook.c" />
     <ClCompile Include="third_party\minhook\src\trampoline.c" />
-    <ClCompile Include="third_party\minhook\src\hde\hde32.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="AmalurCoop.h" />
-    <ClInclude Include="CombatScaler.h" />
-    <ClInclude Include="CommandConsole.h" />
-    <ClInclude Include="Config.h" />
-    <ClInclude Include="EngineRuntime.h" />
-    <ClInclude Include="framework.h" />
-    <ClInclude Include="GameState.h" />
-    <ClInclude Include="HookManager.h" />
-    <ClInclude Include="GameFrameHook.h" />
-    <ClInclude Include="LobbyManager.h" />
-    <ClInclude Include="MainMenuMultiplayer.h" />
-    <ClInclude Include="MainMenuScript.h" />
-    <ClInclude Include="Logger.h" />
-    <ClInclude Include="MemoryScanner.h" />
-    <ClInclude Include="MotionReplication.h" />
+    <ClInclude Include="src\core\AmalurCoop.h" />
+    <ClInclude Include="src\core\Config.h" />
+    <ClInclude Include="src\core\framework.h" />
+    <ClInclude Include="src\core\Logger.h" />
+    <ClInclude Include="src\core\Paths.h" />
+    <ClInclude Include="src\core\Vec3.h" />
+    <ClInclude Include="src\engine\EngineRuntime.h" />
+    <ClInclude Include="src\engine\GameFrameHook.h" />
+    <ClInclude Include="src\engine\HookManager.h" />
+    <ClInclude Include="src\engine\NativeVisualCalls.h" />
+    <ClInclude Include="src\engine\WindowFocusPolicy.h" />
+    <ClInclude Include="src\menu\MainMenuMultiplayer.h" />
+    <ClInclude Include="src\menu\MainMenuScript.h" />
+    <ClInclude Include="src\menu\PauseMenuScript.h" />
+    <ClInclude Include="src\menu\SessionFeatures.h" />
+    <ClInclude Include="src\network\LobbyManager.h" />
+    <ClInclude Include="src\network\NetworkManager.h" />
+    <ClInclude Include="src\network\NetworkProtocol.h" />
+    <ClInclude Include="src\network\VisualTransfer.h" />
+    <ClInclude Include="src\player\PlayerAppearanceRuntime.h" />
+    <ClInclude Include="src\player\PlayerContextRuntime.h" />
+    <ClInclude Include="src\player\PlayerLifecycleSync.h" />
+    <ClInclude Include="src\player\PlayerProxySpawner.h" />
+    <ClInclude Include="src\player\PositionTracker.h" />
+    <ClInclude Include="src\player\RemotePlayerManager.h" />
+    <ClInclude Include="src\proxy\DInputProxy.h" />
+    <ClInclude Include="src\testing\TestCamera.h" />
+    <ClInclude Include="src\testing\TestClock.h" />
+    <ClInclude Include="src\testing\TestRecorder.h" />
+    <ClInclude Include="src\visual\CharacterVisualArchive.h" />
+    <ClInclude Include="src\visual\CharacterVisualRuntime.h" />
+    <ClInclude Include="src\visual\MotionBuffer.h" />
+    <ClInclude Include="src\visual\MotionReplication.h" />
+    <ClInclude Include="src\world\QuestFollow.h" />
+    <ClInclude Include="src\world\QuestJournalProtocol.h" />
+    <ClInclude Include="src\world\QuestSync.h" />
+    <ClInclude Include="src\world\WorldActorSync.h" />
     <ClInclude Include="third_party\minhook\include\MinHook.h" />
     <ClInclude Include="third_party\minhook\src\buffer.h" />
-    <ClInclude Include="third_party\minhook\src\trampoline.h" />
     <ClInclude Include="third_party\minhook\src\hde\hde32.h" />
     <ClInclude Include="third_party\minhook\src\hde\pstdint.h" />
     <ClInclude Include="third_party\minhook\src\hde\table32.h" />
-    <ClInclude Include="NetworkManager.h" />
-    <ClInclude Include="NetworkProtocol.h" />
-    <ClInclude Include="CharacterVisualRuntime.h" />
-    <ClInclude Include="NativeVisualCalls.h" />
-    <ClInclude Include="CharacterVisualArchive.h" />
-    <ClInclude Include="VisualTransfer.h" />
-    <ClInclude Include="Paths.h" />
-    <ClInclude Include="PlayerContextRuntime.h" />
-    <ClInclude Include="PlayerAppearanceRuntime.h" />
-    <ClInclude Include="PlayerLifecycleSync.h" />
-    <ClInclude Include="PlayerProxySpawner.h" />
-    <ClInclude Include="PositionTracker.h" />
-    <ClInclude Include="RemotePlayerManager.h" />
-    <ClInclude Include="RuntimeInspector.h" />
-    <ClInclude Include="WorldActorSync.h" />
-    <ClInclude Include="QuestSync.h" />
-    <ClInclude Include="QuestJournalProtocol.h" />
-    <ClInclude Include="ResearchLab.h" />
-    <ClInclude Include="DInputProxy.h" />
+    <ClInclude Include="third_party\minhook\src\trampoline.h" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="DINPUT8.def" />
+    <None Include="src\proxy\DINPUT8.def" />
     <None Include="setup_dependencies.ps1" />
-    <None Include="LICENSE" />
   </ItemGroup>
   <Target Name="EnsureThirdPartySources" BeforeTargets="PrepareForBuild" Condition="!Exists('$(ProjectDir)third_party\minhook\src\hook.c')">
     <Message Importance="high" Text="Third-party sources are missing. Running setup_dependencies.ps1..." />
@@ -184,5 +181,4 @@
   </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
-  <ItemGroup><ClInclude Include="WindowFocusPolicy.h" /></ItemGroup>
 </Project>

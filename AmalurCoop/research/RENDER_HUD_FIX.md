@@ -1,4 +1,4 @@
-# Remote rendering and HUD bootstrap — 2026-10-25
+# Remote rendering and HUD bootstrap â€” 2026-10-25
 
 The saved client log (26056) records one proxy spawn and continuing replication, not a repeated despawn loop. Visual flicker is not proven resolved by these logs.
 

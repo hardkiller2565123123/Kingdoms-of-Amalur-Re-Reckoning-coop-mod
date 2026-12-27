@@ -49,7 +49,7 @@ The Lua fixture mocks button_tree/print. It does not execute the game's HavokScr
 With Python packages `unicorn`, `pefile`, and `lupa` available:
 
 ```powershell
-python research/verify_queue_abi.py 'D:/SteamLibrary/steamapps/common/Kingdoms of Amalur Re-Reckoning/koa.exe'
+python research/verify_queue_abi.py path/to/koa.exe
 python research/verify_native_menu.py '<path-to-extracted-13493.lua_bxml>'
 ```
 

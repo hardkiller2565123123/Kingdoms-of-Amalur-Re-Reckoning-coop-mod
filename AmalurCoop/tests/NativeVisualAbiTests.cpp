@@ -1,5 +1,5 @@
-#include "../NativeVisualCalls.h"
-#include "../WindowFocusPolicy.h"
+#include "../src/engine/NativeVisualCalls.h"
+#include "../src/engine/WindowFocusPolicy.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdint>

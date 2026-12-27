@@ -35,6 +35,16 @@ native call. Local resources are retained/released by the native setter, and its
 normal refresh callbacks run. `Quest journal` diagnostics report membership and
 tracking results, not complete objective/progression equivalence.
 
+Update 2026-12-26 (protocol 24): the client now also repeats the host's quest
+start, stage change and completion, but only when both journals agreed on that
+quest before the host moved, and at most five attempts per step
+(`QuestFollow.h`). Native calls, checked by their code bytes first: start
+E65320 stdcall(key*), set stage FF0310 thiscall(manager, &handle, stage),
+complete FEAAC0 thiscall(manager, &handle, 1); manager = [19FE9C4]+80E4. A
+stage change was verified in two live games. The paragraph below describes the
+original version; its limits on objective counters, dialogue and script
+variables, and on saves that already differ, still apply.
+
 This does NOT start/complete quests on the client, overwrite save data, apply
 objective counters, grant rewards, or synchronize dialogue/script variables.
 Different saves with differing quest lists are reported as divergent and are not

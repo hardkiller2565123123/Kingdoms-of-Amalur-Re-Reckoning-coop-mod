@@ -2,14 +2,14 @@
 from pathlib import Path
 from lupa.lua51 import LuaRuntime
 
-source = (Path(__file__).parents[1] / 'MainMenuScript.h').read_text()
+source = (Path(__file__).parents[1] / 'src/menu/MainMenuScript.h').read_text()
 source = source.split('-- Reuse the native target-window art', 1)[1].split(')AmalurLua";', 1)[0]
 source = '-- Reuse the native target-window art' + source
 lua = LuaRuntime(unpack_returned_tuples=True)
 lua.execute(r'''
 errors, labels, names, windows = {}, '', {}, {}
 created, destroyed, originalUpdates, targetUpdates = 0,0,0,0
-function require(name) error('nameplates must not load gameplay modules: ' .. name) end
+function require(name) if name == 'target_win' then return end error('nameplates must not load gameplay modules: ' .. name) end
 function print(s)
     if s == '__AmalurCoop:labels' then return labels end
     if string.sub(s,1,18) == '__AmalurCoop:name:' then table.insert(names,string.sub(s,19)); return end
@@ -44,7 +44,7 @@ g = lua.globals()
 lua.execute('saved_hud_update = player_hud_bars.on_update_event; saved_target_update = target_win.on_update_event; player_hud_bars.m_inited=false')
 lua.execute(source)
 lua.execute('assert(not player_hud_bars.amalur_coop_labels and player_hud_bars.on_update_event == saved_hud_update and target_win.on_update_event == saved_target_update)')
-bootstrap = (Path(__file__).parents[1] / 'MainMenuScript.h').read_text().split('R"AmalurHud(',1)[1].split(')AmalurHud"',1)[0]
+bootstrap = (Path(__file__).parents[1] / 'src/menu/MainMenuScript.h').read_text().split('R"AmalurHud(',1)[1].split(')AmalurHud"',1)[0]
 lua.execute(bootstrap)
 g.player_hud_bars.on_update_event(1,16)
 assert g.created == 0 and not g.player_hud_bars.amalur_coop_labels

@@ -1,99 +1,114 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <Filter Include="Core">
-      <UniqueIdentifier>{4CB2B68A-F7F5-4B65-8190-7D21F72FD10B}</UniqueIdentifier>
+      <UniqueIdentifier>{BF4AA9CC-180E-5B06-B6E1-E8F5355627B5}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Features">
-      <UniqueIdentifier>{8740DAAA-BDA9-4BDE-A6D3-EC2B6F495979}</UniqueIdentifier>
+    <Filter Include="Engine">
+      <UniqueIdentifier>{78298522-C4A2-51B9-A8F4-BFA7D818A45F}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Interface">
-      <UniqueIdentifier>{28EB9AC3-8AB7-4F22-99C8-53D70837958A}</UniqueIdentifier>
+    <Filter Include="Menu">
+      <UniqueIdentifier>{A21CAE29-3E6B-53AE-A98B-BB3A0466FDC7}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Network">
+      <UniqueIdentifier>{B46AE801-0823-54E6-AE9D-8A92F86640AF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Player">
+      <UniqueIdentifier>{AEC530F0-3E4A-5E5E-A60E-0507AA858E51}</UniqueIdentifier>
     </Filter>
     <Filter Include="Proxy">
-      <UniqueIdentifier>{9A5CEB41-E2EB-46E4-AB12-99998D6F4487}</UniqueIdentifier>
+      <UniqueIdentifier>{7BF47B75-2CAB-584A-8251-2648833FE1CF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Testing">
+      <UniqueIdentifier>{CC08559E-EBBB-5A10-AA53-B7A1181EB9F8}</UniqueIdentifier>
     </Filter>
     <Filter Include="Third Party">
-      <UniqueIdentifier>{D86B0417-7D34-4652-87FD-2232DE1297B7}</UniqueIdentifier>
+      <UniqueIdentifier>{392A83A8-3E1B-591E-A3C1-3ED8C6824B8D}</UniqueIdentifier>
     </Filter>
     <Filter Include="Third Party\MinHook">
-      <UniqueIdentifier>{68C14112-6E15-4FE9-B7A5-969A72074961}</UniqueIdentifier>
+      <UniqueIdentifier>{69CFFA97-367C-582D-946E-3D69A213473D}</UniqueIdentifier>
     </Filter>
-    <Filter Include="Third Party\MinHook\HDE">
-      <UniqueIdentifier>{5C40303C-4B53-4EE9-9AD8-6776DDE90711}</UniqueIdentifier>
+    <Filter Include="Visual">
+      <UniqueIdentifier>{3E4E5AB4-D954-590D-A04F-CFF7D81BC2C8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="World">
+      <UniqueIdentifier>{0AC41219-ED04-5787-A7D6-B1D29F13DA37}</UniqueIdentifier>
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="AmalurCoop.cpp">
+    <ClCompile Include="src\core\AmalurCoop.cpp">
       <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="dllmain.cpp">
+    <ClCompile Include="src\core\Config.cpp">
       <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="Config.cpp">
+    <ClCompile Include="src\core\dllmain.cpp">
       <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="Logger.cpp">
+    <ClCompile Include="src\core\Logger.cpp">
       <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="Paths.cpp">
+    <ClCompile Include="src\core\Paths.cpp">
       <Filter>Core</Filter>
     </ClCompile>
-    <ClCompile Include="HookManager.cpp">
-      <Filter>Core</Filter>
+    <ClCompile Include="src\engine\EngineRuntime.cpp">
+      <Filter>Engine</Filter>
     </ClCompile>
-    <ClCompile Include="CombatScaler.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\engine\GameFrameHook.cpp">
+      <Filter>Engine</Filter>
     </ClCompile>
-    <ClCompile Include="GameState.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\engine\HookManager.cpp">
+      <Filter>Engine</Filter>
     </ClCompile>
-    <ClCompile Include="EngineRuntime.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\menu\MainMenuMultiplayer.cpp">
+      <Filter>Menu</Filter>
     </ClCompile>
-    <ClCompile Include="LobbyManager.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\menu\SessionFeatures.cpp">
+      <Filter>Menu</Filter>
     </ClCompile>
-    <ClCompile Include="MemoryScanner.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\network\LobbyManager.cpp">
+      <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="MotionReplication.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\network\NetworkManager.cpp">
+      <Filter>Network</Filter>
     </ClCompile>
-    <ClCompile Include="NetworkManager.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\player\PlayerAppearanceRuntime.cpp">
+      <Filter>Player</Filter>
     </ClCompile>
-    <ClCompile Include="PlayerContextRuntime.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\player\PlayerContextRuntime.cpp">
+      <Filter>Player</Filter>
     </ClCompile>
-    <ClCompile Include="PlayerAppearanceRuntime.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\player\PlayerLifecycleSync.cpp">
+      <Filter>Player</Filter>
     </ClCompile>
-    <ClCompile Include="PlayerLifecycleSync.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\player\PlayerProxySpawner.cpp">
+      <Filter>Player</Filter>
     </ClCompile>
-    <ClCompile Include="PlayerProxySpawner.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\player\PositionTracker.cpp">
+      <Filter>Player</Filter>
     </ClCompile>
-    <ClCompile Include="PositionTracker.cpp">
-      <Filter>Features</Filter>
+    <ClCompile Include="src\player\RemotePlayerManager.cpp">
+      <Filter>Player</Filter>
     </ClCompile>
-    <ClCompile Include="RemotePlayerManager.cpp">
-      <Filter>Features</Filter>
-    </ClCompile>
-    <ClCompile Include="CommandConsole.cpp">
-      <Filter>Interface</Filter>
-    </ClCompile>
-    <ClCompile Include="GameFrameHook.cpp">
-      <Filter>Interface</Filter>
-    </ClCompile>
-    <ClCompile Include="MainMenuMultiplayer.cpp">
-      <Filter>Interface</Filter>
-    </ClCompile>
-    <ClCompile Include="DInputProxy.cpp">
+    <ClCompile Include="src\proxy\DInputProxy.cpp">
       <Filter>Proxy</Filter>
     </ClCompile>
+    <ClCompile Include="src\visual\CharacterVisualRuntime.cpp">
+      <Filter>Visual</Filter>
+    </ClCompile>
+    <ClCompile Include="src\visual\MotionReplication.cpp">
+      <Filter>Visual</Filter>
+    </ClCompile>
+    <ClCompile Include="src\world\QuestSync.cpp">
+      <Filter>World</Filter>
+    </ClCompile>
+    <ClCompile Include="src\world\WorldActorSync.cpp">
+      <Filter>World</Filter>
+    </ClCompile>
     <ClCompile Include="third_party\minhook\src\buffer.c">
+      <Filter>Third Party\MinHook</Filter>
+    </ClCompile>
+    <ClCompile Include="third_party\minhook\src\hde\hde32.c">
       <Filter>Third Party\MinHook</Filter>
     </ClCompile>
     <ClCompile Include="third_party\minhook\src\hook.c">
@@ -102,87 +117,118 @@
     <ClCompile Include="third_party\minhook\src\trampoline.c">
       <Filter>Third Party\MinHook</Filter>
     </ClCompile>
-    <ClCompile Include="third_party\minhook\src\hde\hde32.c">
-      <Filter>Third Party\MinHook\HDE</Filter>
-    </ClCompile>
-    <ClCompile Include="ResearchLab.cpp">
-      <Filter>Features</Filter>
-    </ClCompile>
-    <ClCompile Include="WorldActorSync.cpp"><Filter>Features</Filter></ClCompile>
-    <ClCompile Include="QuestSync.cpp"><Filter>Features</Filter></ClCompile>
-    <ClCompile Include="RuntimeInspector.cpp">
-      <Filter>Features</Filter>
-    </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="AmalurCoop.h">
+    <ClInclude Include="src\core\AmalurCoop.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="Config.h">
+    <ClInclude Include="src\core\Config.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="framework.h">
+    <ClInclude Include="src\core\framework.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="HookManager.h">
+    <ClInclude Include="src\core\Logger.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="Logger.h">
+    <ClInclude Include="src\core\Paths.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="Paths.h">
+    <ClInclude Include="src\core\Vec3.h">
       <Filter>Core</Filter>
     </ClInclude>
-    <ClInclude Include="CombatScaler.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\engine\EngineRuntime.h">
+      <Filter>Engine</Filter>
     </ClInclude>
-    <ClInclude Include="GameState.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\engine\GameFrameHook.h">
+      <Filter>Engine</Filter>
     </ClInclude>
-    <ClInclude Include="EngineRuntime.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\engine\HookManager.h">
+      <Filter>Engine</Filter>
     </ClInclude>
-    <ClInclude Include="LobbyManager.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\engine\NativeVisualCalls.h">
+      <Filter>Engine</Filter>
     </ClInclude>
-    <ClInclude Include="MemoryScanner.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\engine\WindowFocusPolicy.h">
+      <Filter>Engine</Filter>
     </ClInclude>
-    <ClInclude Include="MotionReplication.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\menu\MainMenuMultiplayer.h">
+      <Filter>Menu</Filter>
     </ClInclude>
-    <ClInclude Include="NetworkManager.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\menu\MainMenuScript.h">
+      <Filter>Menu</Filter>
     </ClInclude>
-    <ClInclude Include="PlayerContextRuntime.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\menu\PauseMenuScript.h">
+      <Filter>Menu</Filter>
     </ClInclude>
-    <ClInclude Include="PlayerAppearanceRuntime.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\menu\SessionFeatures.h">
+      <Filter>Menu</Filter>
     </ClInclude>
-    <ClInclude Include="PlayerLifecycleSync.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\network\LobbyManager.h">
+      <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="PlayerProxySpawner.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\network\NetworkManager.h">
+      <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="PositionTracker.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\network\NetworkProtocol.h">
+      <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="RemotePlayerManager.h">
-      <Filter>Features</Filter>
+    <ClInclude Include="src\network\VisualTransfer.h">
+      <Filter>Network</Filter>
     </ClInclude>
-    <ClInclude Include="CommandConsole.h">
-      <Filter>Interface</Filter>
+    <ClInclude Include="src\player\PlayerAppearanceRuntime.h">
+      <Filter>Player</Filter>
     </ClInclude>
-    <ClInclude Include="GameFrameHook.h">
-      <Filter>Interface</Filter>
+    <ClInclude Include="src\player\PlayerContextRuntime.h">
+      <Filter>Player</Filter>
     </ClInclude>
-    <ClInclude Include="MainMenuMultiplayer.h">
-      <Filter>Interface</Filter>
+    <ClInclude Include="src\player\PlayerLifecycleSync.h">
+      <Filter>Player</Filter>
     </ClInclude>
-    <ClInclude Include="DInputProxy.h">
+    <ClInclude Include="src\player\PlayerProxySpawner.h">
+      <Filter>Player</Filter>
+    </ClInclude>
+    <ClInclude Include="src\player\PositionTracker.h">
+      <Filter>Player</Filter>
+    </ClInclude>
+    <ClInclude Include="src\player\RemotePlayerManager.h">
+      <Filter>Player</Filter>
+    </ClInclude>
+    <ClInclude Include="src\proxy\DInputProxy.h">
       <Filter>Proxy</Filter>
+    </ClInclude>
+    <ClInclude Include="src\testing\TestCamera.h">
+      <Filter>Testing</Filter>
+    </ClInclude>
+    <ClInclude Include="src\testing\TestClock.h">
+      <Filter>Testing</Filter>
+    </ClInclude>
+    <ClInclude Include="src\testing\TestRecorder.h">
+      <Filter>Testing</Filter>
+    </ClInclude>
+    <ClInclude Include="src\visual\CharacterVisualArchive.h">
+      <Filter>Visual</Filter>
+    </ClInclude>
+    <ClInclude Include="src\visual\CharacterVisualRuntime.h">
+      <Filter>Visual</Filter>
+    </ClInclude>
+    <ClInclude Include="src\visual\MotionBuffer.h">
+      <Filter>Visual</Filter>
+    </ClInclude>
+    <ClInclude Include="src\visual\MotionReplication.h">
+      <Filter>Visual</Filter>
+    </ClInclude>
+    <ClInclude Include="src\world\QuestFollow.h">
+      <Filter>World</Filter>
+    </ClInclude>
+    <ClInclude Include="src\world\QuestJournalProtocol.h">
+      <Filter>World</Filter>
+    </ClInclude>
+    <ClInclude Include="src\world\QuestSync.h">
+      <Filter>World</Filter>
+    </ClInclude>
+    <ClInclude Include="src\world\WorldActorSync.h">
+      <Filter>World</Filter>
     </ClInclude>
     <ClInclude Include="third_party\minhook\include\MinHook.h">
       <Filter>Third Party\MinHook</Filter>
@@ -190,42 +236,23 @@
     <ClInclude Include="third_party\minhook\src\buffer.h">
       <Filter>Third Party\MinHook</Filter>
     </ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\hde32.h">
+      <Filter>Third Party\MinHook</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\pstdint.h">
+      <Filter>Third Party\MinHook</Filter>
+    </ClInclude>
+    <ClInclude Include="third_party\minhook\src\hde\table32.h">
+      <Filter>Third Party\MinHook</Filter>
+    </ClInclude>
     <ClInclude Include="third_party\minhook\src\trampoline.h">
       <Filter>Third Party\MinHook</Filter>
     </ClInclude>
-    <ClInclude Include="third_party\minhook\src\hde\hde32.h">
-      <Filter>Third Party\MinHook\HDE</Filter>
-    </ClInclude>
-    <ClInclude Include="third_party\minhook\src\hde\pstdint.h">
-      <Filter>Third Party\MinHook\HDE</Filter>
-    </ClInclude>
-    <ClInclude Include="third_party\minhook\src\hde\table32.h">
-      <Filter>Third Party\MinHook\HDE</Filter>
-    </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <None Include="setup_dependencies.ps1">
-      <Filter>Third Party</Filter>
+    <None Include="src\proxy\DINPUT8.def">
+      <Filter>Proxy</Filter>
     </None>
+    <None Include="setup_dependencies.ps1" />
   </ItemGroup>
-  <ItemGroup>
-    <None Include="DINPUT8.def" />
-    <ClInclude Include="ResearchLab.h">
-      <Filter>Features</Filter>
-    </ClInclude>
-    <ClInclude Include="WorldActorSync.h"><Filter>Features</Filter></ClInclude>
-    <ClInclude Include="QuestSync.h"><Filter>Features</Filter></ClInclude>
-    <ClInclude Include="QuestJournalProtocol.h"><Filter>Features</Filter></ClInclude>
-    <ClInclude Include="RuntimeInspector.h">
-      <Filter>Features</Filter>
-    </ClInclude>
-</ItemGroup>
-  <ItemGroup>
-    <ClCompile Include="CharacterVisualRuntime.cpp"><Filter>Features</Filter></ClCompile>
-    <ClInclude Include="CharacterVisualRuntime.h"><Filter>Features</Filter></ClInclude>
-    <ClInclude Include="CharacterVisualArchive.h"><Filter>Features</Filter></ClInclude>
-    <ClInclude Include="VisualTransfer.h"><Filter>Features</Filter></ClInclude>
-  </ItemGroup>
-  <ItemGroup><ClInclude Include="NativeVisualCalls.h"><Filter>Features</Filter></ClInclude></ItemGroup>
-  <ItemGroup><ClInclude Include="WindowFocusPolicy.h"><Filter>Features</Filter></ClInclude></ItemGroup>
 </Project>

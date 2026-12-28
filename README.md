@@ -4,6 +4,9 @@
   <img src="AmalurCoop-Thumbnail.jpg" alt="AmalurCoop" width="100%">
 </p>
 
+
+discord: https://discord.gg/zHnb6mGmYc
+
 Amalur Together is an open-source co-op mod for *Kingdoms of Amalur: Re-Reckoning*. It supports up to four players.
 
 > **Early release.** Exploration and combat are playable in co-op. Quest support is partial, and bugs should be expected. Testing so far has been on a single PC with four copies of the game.

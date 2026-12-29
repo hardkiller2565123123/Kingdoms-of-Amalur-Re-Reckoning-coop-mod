@@ -35,8 +35,7 @@ Amalur Together is an open-source co-op mod for *Kingdoms of Amalur: Re-Reckonin
 ## Installation
 
 1. Back up your save files.
-2. Close the game. If you used an older version, delete its `DINPUT8.dll` from the game folder.
-3. Drag the `KoaMultiplayer` folder from `KoaMultiplayer.zip` into the game folder, next to `koa.exe`.
+3. Drag the `KoaMultiplayer` folder from `KoaMultiplayer.zip` into the game folder, next to `koa.exe`. delete old dll from older version.
 4. Start `KoaMultiplayer.exe` in that folder and select **Multiplayer** from the main menu.
 
 To uninstall, delete the `KoaMultiplayer` folder from the game folder.
